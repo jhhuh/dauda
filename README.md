@@ -398,8 +398,9 @@ independence from the agent catalog and exercise the generated shell aliases
 and Nix presets. The [launch policy check](docs/policy.md) verifies the
 Lean 4 proofs, regenerates the Go request types and test data, and compares
 the Go planner with the specification for every combination of fixed
-permissions. Only the policy check and the `policy` development shell
-need Lean.
+permissions. The independent [approval check](docs/approval.md) exercises a
+proposed protocol for human decisions and audit records. Lean is confined
+to these checks and the `policy` development shell.
 
 The dashboard test uses a disposable tmux server. The smoke test uses real
 user namespaces, disposable homes, dummy credentials, local clients and all
@@ -414,5 +415,6 @@ Bundling the running agent into a manager could also change its store path on
 an unrelated upgrade. Dauda keeps agent selection separate from the launcher.
 
 The current implementation covers the local Bubblewrap workflow and release checks.
-[Idle renewal and service integration](docs/roadmap.md), remote management,
+[On-demand approval of brokered actions](docs/approval.md),
+[idle renewal and service integration](docs/roadmap.md), remote management,
 containers and VM backends remain future work.

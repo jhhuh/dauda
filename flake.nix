@@ -57,12 +57,31 @@
         {
           inherit (p) dam compat no-network;
           inherit fixture preset;
+          approval =
+            let
+              src = pkgs.lib.fileset.toSource {
+                root = ./.;
+                fileset = pkgs.lib.fileset.unions [
+                  ./policy/Approval.lean
+                  ./policy/ApprovalTests.lean
+                  ./policy/check-approval
+                ];
+              };
+            in
+            pkgs.runCommand "check-dam-approval" { nativeBuildInputs = [ pkgs.lean4 ]; } ''
+              export HOME="$TMPDIR"
+              cd ${src}
+              bash policy/check-approval
+              touch "$out"
+            '';
           policy =
             let
               src = pkgs.lib.fileset.toSource {
                 root = ./.;
                 fileset = pkgs.lib.fileset.unions [
-                  ./policy
+                  ./policy/Access.lean
+                  ./policy/Generate.lean
+                  ./policy/generate
                   ./cmd
                   ./go.mod
                 ];

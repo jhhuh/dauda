@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# From the Dauda root, run nix develop .#policy -c bash policy/check-approval.
+set -euo pipefail
+out=$(mktemp -d)
+trap 'rm -rf -- "$out"' EXIT
+export LEAN_PATH="$out"
+lean -DwarningAsError=true -R policy -o "$out/Approval.olean" policy/Approval.lean
+lean -DwarningAsError=true --run policy/ApprovalTests.lean

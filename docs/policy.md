@@ -13,6 +13,10 @@ checked-in files without a Lean installation or a separate repository.
 
 ## What Lean checks
 
+This page covers permissions selected at launch. The separate
+[on-demand approval proposal](approval.md) models how a trusted person
+could approve one exact operation during a session.
+
 - Either input can request private agent state. An explicit `--host-state`
   then causes rejection.
 - Either input or the `no-network` launcher can require offline mode.
