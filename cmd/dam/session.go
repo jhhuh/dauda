@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 )
 
 type namespaces struct {
@@ -29,6 +30,10 @@ type session struct {
 	Private   bool       `json:"private"`
 	NoNetwork bool       `json:"noNetwork"`
 	HasGrants bool       `json:"hasGrants"`
+	Grants    []string   `json:"grants,omitempty"`
+	Started   time.Time  `json:"startedAt,omitzero"`
+	Mode      string     `json:"mode,omitempty"`
+	Tmux      bool       `json:"tmux,omitempty"`
 	Extra     bool       `json:"extra"`
 	Artifact  artifact   `json:"artifact"`
 	NS        namespaces `json:"namespace"`
@@ -78,6 +83,11 @@ func (p paths) sessions() ([]session, error) {
 		}
 		if d.Name() != info.ID || !info.NS.alive() {
 			continue
+		}
+		if info.Started.IsZero() {
+			if st, err := d.Info(); err == nil {
+				info.Started = st.ModTime()
+			}
 		}
 		if info.Endpoint != "" {
 			info.Endpoint = socketURL(info.Endpoint)
@@ -235,7 +245,25 @@ func exitCode(err error) error {
 }
 
 func (o options) hasGrants() bool {
-	return o.nix || o.git || o.gh || o.ssh || o.display || o.audio || o.gpu || o.ghConfig || len(o.env) > 0
+	return len(o.grants()) > 0
+}
+
+// Record grant names only. Never put forwarded variables or arguments into
+// the registry, even for display.
+func (o options) grants() []string {
+	var names []string
+	for _, g := range []struct {
+		on   bool
+		name string
+	}{
+		{o.nix, "nix"}, {o.git, "git"}, {o.gh, "gh-token"}, {o.ghConfig, "gh-config"},
+		{o.ssh, "ssh-agent"}, {o.display, "display"}, {o.audio, "audio"}, {o.gpu, "gpu"}, {len(o.env) > 0, "env"},
+	} {
+		if g.on {
+			names = append(names, g.name)
+		}
+	}
+	return names
 }
 
 func (p paths) launch(o options) error {
@@ -277,8 +305,17 @@ func (p paths) launch(o options) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
+	grants := o.grants()
 	instance := session{ID: filepath.Base(dir), Agent: o.agent, Project: o.project, Profile: p.profile,
-		Private: o.private, NoNetwork: o.noNet, Extra: o.fresh, HasGrants: o.hasGrants()}
+		Private: o.private, NoNetwork: o.noNet, Extra: o.fresh, HasGrants: len(grants) > 0, Grants: grants, Tmux: o.tmux, Mode: "agent"}
+	switch {
+	case o.server:
+		instance.Mode = "server"
+	case o.stdio:
+		instance.Mode = "stdio"
+	case o.shell:
+		instance.Mode = "shell"
+	}
 	if o.agent != "shell" {
 		instance.Artifact, err = p.selectAgent(o.agent, "realize", "", filepath.Join(dir, "package"))
 		if err != nil {
@@ -298,7 +335,7 @@ func (p paths) launch(o options) error {
 		defer os.RemoveAll(rpc)
 		sb.add("--bind", rpc, "/run/dauda", "--bind", rpc, codexSocketDir())
 		instance.Endpoint = "unix://" + rpc + "/rpc.sock"
-		fmt.Fprintf(os.Stderr, "dam: %s, connect with codex --remote \"$(dam endpoint %s)\"\n", instance.ID, instance.ID)
+		fmt.Fprintf(os.Stderr, "dam: %s, connect from another terminal\n  command codex --remote \"$(dam endpoint %s)\"\n", instance.ID, instance.ID)
 	}
 	rd, wr, err := os.Pipe()
 	if err != nil {
@@ -328,6 +365,7 @@ func (p paths) launch(o options) error {
 	}()
 	err = json.NewDecoder(rd).Decode(&instance.NS)
 	if err == nil && instance.NS.alive() {
+		instance.Started = time.Now().UTC()
 		if err = writeJSON(filepath.Join(dir, "session.json"), instance); err != nil {
 			child.Process.Kill()
 			child.Wait()

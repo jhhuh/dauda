@@ -37,6 +37,20 @@
         in
         {
           inherit (p) dam compat no-network;
+          aliases =
+            pkgs.runCommand "check-dam-aliases"
+              {
+                nativeBuildInputs = with pkgs; [
+                  bashInteractive
+                  zsh
+                  fish
+                  python3
+                ];
+              }
+              ''
+                python3 ${./tests/aliases.py} ${p.dam}/bin/dam
+                touch "$out"
+              '';
           independent =
             assert p.dam.outPath == alternate.dam.outPath;
             pkgs.runCommand "check-agent-independence" { } ''
@@ -60,6 +74,9 @@
               go
               gitMinimal
               curl
+              bashInteractive
+              zsh
+              fish
               gh
               jq
               bubblewrap

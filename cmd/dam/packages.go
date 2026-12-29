@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,6 +64,10 @@ func readArtifact(link, agent string) (artifact, error) {
 }
 
 func lock(dir string) (*os.File, error) {
+	return lockWith(dir, syscall.LOCK_EX)
+}
+
+func lockWith(dir string, mode int) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -69,7 +75,7 @@ func lock(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := syscall.Flock(int(f.Fd()), mode); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -147,7 +153,7 @@ func addRoot(path, output string) error {
 
 // Build into a new, permanent indirect GC root. Switch the small pointer file
 // only after validating the package. Renaming the root itself would break GC.
-func buildAgent(dir, agent, source string, refresh bool) (string, artifact, error) {
+func buildAgent(ctx context.Context, dir, agent, source string, refresh bool, log io.Writer) (string, artifact, error) {
 	gen, err := os.MkdirTemp(dir, "build-")
 	if err != nil {
 		return "", artifact{}, err
@@ -156,14 +162,14 @@ func buildAgent(dir, agent, source string, refresh bool) (string, artifact, erro
 	if source == "" {
 		source = "github:numtide/llm-agents.nix#" + agents[agent].attr
 	}
-	fmt.Fprintf(os.Stderr, "dam: resolving %s\n", source)
+	fmt.Fprintf(log, "dam: resolving %s\n", source)
 	args := []string{"--extra-experimental-features", "nix-command flakes", "build", "--no-write-lock-file", "--out-link", link}
 	if refresh {
 		args = append(args, "--refresh")
 	}
 	args = append(args, "--", source)
-	c := exec.Command(nixBin+"/nix", args...)
-	c.Stderr = os.Stderr
+	c := exec.CommandContext(ctx, nixBin+"/nix", args...)
+	c.Stderr = log
 	if err = c.Run(); err != nil {
 		os.RemoveAll(gen)
 		return "", artifact{}, fmt.Errorf("building %s: %w", agent, err)
@@ -177,18 +183,41 @@ func buildAgent(dir, agent, source string, refresh bool) (string, artifact, erro
 }
 
 func (p paths) selectAgent(agent, method, source, out string) (artifact, error) {
-	return p.selectPackage(agent, method, source, out, nil)
+	return p.selectPackage(context.Background(), agent, pinRequest{method: method, source: source, out: out})
 }
 
-func (p paths) selectPackage(agent, method, source, out string, auto *releases) (artifact, error) {
+type pinRequest struct {
+	method, source, out string
+	auto                *releases
+	// An interactive confirmation refers to a specific pair of generations.
+	expected       *generations
+	expectedOutput string
+}
+
+func (p paths) selectPackage(ctx context.Context, agent string, req pinRequest) (artifact, error) {
+	method, source, out, auto := req.method, req.source, req.out, req.auto
 	dir := p.pinDir(agent)
-	l, err := lock(dir)
+	mode, log := syscall.LOCK_EX, io.Writer(os.Stderr)
+	if req.expected != nil {
+		mode |= syscall.LOCK_NB
+		log = io.Discard
+	}
+	l, err := lockWith(dir, mode)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return artifact{}, errors.New("another command is changing this pin")
+	}
 	if err != nil {
 		return artifact{}, err
 	}
 	defer l.Close()
 	g, err := readGenerations(dir)
 	if err != nil {
+		return artifact{}, err
+	}
+	if req.expected != nil && g != *req.expected {
+		return artifact{}, errors.New("pin changed since confirmation, review it again")
+	}
+	if err := ctx.Err(); err != nil {
 		return artifact{}, err
 	}
 	read := func(name string) (artifact, error) { return readArtifact(filepath.Join(dir, name, "package"), agent) }
@@ -204,6 +233,7 @@ func (p paths) selectPackage(agent, method, source, out string, auto *releases) 
 			return a, err
 		}
 		source = "github:numtide/llm-agents.nix/" + auto.Numtide.Rev + "#" + agents[agent].attr
+		req.expectedOutput = auto.Numtide.Path
 	}
 	switch {
 	case method == "rollback":
@@ -218,12 +248,16 @@ func (p paths) selectPackage(agent, method, source, out string, auto *releases) 
 		g.Hold = true
 		err = writeJSON(filepath.Join(dir, "selection.json"), g)
 	case method == "update" || g.Current == "":
-		name, candidate, e := buildAgent(dir, agent, source, method == "update" && source == "")
+		name, candidate, e := buildAgent(ctx, dir, agent, source, method == "update" && source == "", log)
 		if e != nil {
 			return a, e
 		}
 		a = candidate
-		if auto != nil && a.StorePath != auto.Numtide.Path {
+		if ctx.Err() != nil {
+			os.RemoveAll(filepath.Join(dir, name))
+			return artifact{}, ctx.Err()
+		}
+		if req.expectedOutput != "" && a.StorePath != req.expectedOutput {
 			os.RemoveAll(filepath.Join(dir, name))
 			return artifact{}, errors.New("built package differs from the checked Numtide output")
 		}

@@ -20,6 +20,7 @@ The flake targets `x86_64-linux` and `aarch64-linux`.
 nix run github:jhhuh/dauda -- doctor
 nix profile install github:jhhuh/dauda
 cd /path/to/project
+dam ui
 dam claude
 dam opencode
 dam opencode2
@@ -51,6 +52,90 @@ Dauda sets `OPENCODE_DISABLE_AUTOUPDATE=true`. For Claude Code it sets
 [`DISABLE_UPDATES=1`, `DISABLE_AUTOUPDATER=1` and `FORCE_AUTOUPDATE_PLUGINS=0`](https://code.claude.com/docs/en/env-vars)
 to keep CLI upgrades with Dauda and avoid forcing plugin refreshes. Agent
 settings, plugins and histories in shared state remain writable.
+
+## Terminal dashboard
+
+Run **`dam ui`** in a project, or pass its path as the launch directory.
+`dam dashboard` and `dam tui` open the same view.
+
+```sh
+dam ui
+dam ui --profile trial ~/src/app
+dam ui --watch                    # check releases on startup and every 30 minutes
+dam ui --once                     # plain text, also used when piped
+```
+
+The dashboard reads local sessions, package pins and cached release data
+every second. It starts on all profiles. Press **p** to cycle through them.
+Opening the dashboard alone makes no network requests. **r** and `--watch`
+run release checks on the host, without changing any pin.
+
+| Key | Action |
+| --- | --- |
+| **Tab**, **1**, **2** | Switch tables, jump to sessions or jump to packages |
+| **↑ ↓** or **j k** | Select a row. **g** and **G** jump to the first and last rows. |
+| **Enter** on a session | Open Bash in that sandbox. Exit the shell to return. |
+| **Enter** on a package | Review a new launch in the chosen project, then press Enter to start. |
+| **s** | Open the launch form for a bare shell. |
+| **i** | Inspect a session or pin, including grants, release checks and Codex connection details. |
+| **r** | Refresh publisher and Numtide versions. A `*` marks a stale value. |
+| **u**, **b** | Update or roll back the selected package in its profile. |
+| **x** | Stop the selected sandbox and all its processes. |
+| **?**, **Esc**, **q** | Show help, cancel or quit. |
+
+The launch form offers private agent state, network isolation, read-only Git
+settings, the Nix daemon, shell mode and tmux. It uses a fresh namespace.
+The dashboard returns when the foreground program exits. A new agent pin
+applies to future launches. Updates, rollbacks and stops require **y** to
+confirm. An update uses the exact Numtide revision shown when available
+and otherwise offers to fetch the latest package.
+
+## Shell aliases
+
+To use familiar commands like `claude`, `opencode`, `opencode2` and `codex`
+inside Dauda, preview the definitions with `dam aliases bash` (or choose
+`zsh`, `fish` or `sh`). Dauda only prints shell code. Choose **one** of the
+following lines and put it in the indicated file **after** setting up PATH
+for `dam`. You can also paste the line into a terminal for just that shell.
+
+**Bash** · `~/.bashrc`
+
+```bash
+eval "$(dam aliases bash)"
+```
+
+**Zsh** · `~/.zshrc`
+
+```zsh
+source <(dam aliases zsh)
+```
+
+**Fish** · `~/.config/fish/config.fish`
+
+```fish
+dam aliases fish | source
+```
+
+For POSIX sh use `eval "$(dam aliases sh)"` in the interactive startup file.
+Open a new shell to load saved changes. For example, in Bash the emitted
+`alias claude='dam claude --'` makes `claude --continue` run in the current
+directory and forwards `--continue` to Claude. Use `dam claude` directly
+to choose a different project or sandbox flags.
+
+To shadow a subset, name the agents after the options. These Bash examples
+select a separate profile, bypass an alias once, and remove the aliases.
+
+```bash
+eval "$(dam aliases bash --profile trial --private opencode2 codex)"
+command codex --version
+eval "$(dam aliases bash --undo opencode2 codex)"
+```
+
+Use `--undo` with your shell's loading command to remove definitions from
+the current session. Remove the startup line as well for a permanent change.
+Aliases replace matching names in that shell. They leave your installed
+tools and Nix profiles alone. Each alias uses the same access settings on
+every invocation, so keep powerful grants such as `--nix` explicit.
 
 ## Independent agent profiles
 
@@ -171,10 +256,11 @@ Use the instance ID printed on stderr in another terminal.
 
 ```sh
 dam list
-codex --remote "$(dam endpoint ID)"
+command codex --remote "$(dam endpoint ID)"
 ```
 
-This example runs the client on the host. Install a compatible Codex CLI
+The `command` prefix bypasses the sandbox alias for the host client.
+Install a compatible Codex CLI
 separately. The server runs in a fresh sandbox and accepts connections over
 a per-instance Unix socket. No TCP listener is required. Treat access to the
 socket as access to the session, including its credentials and writable files.
@@ -248,10 +334,12 @@ nix develop -c go test ./...
 nix develop -c nix flake check
 nix develop -c nix flake check --all-systems --no-build
 nix develop -c python3 tests/smoke.py
+nix develop -c python3 -B tests/dashboard.py
 ```
 
-The native checks build the launcher and compatibility names and check
-independence from the agent catalog. The smoke test uses real user namespaces,
+The native checks build the launcher and compatibility names, check
+independence from the agent catalog and exercise the generated shell aliases.
+The dashboard test uses a disposable tmux server. The smoke test uses real user namespaces,
 disposable homes, dummy credentials, local clients and all four agent packages.
 It sends no model requests.
 

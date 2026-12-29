@@ -19,6 +19,9 @@ var nixLD, loader, ldLibraries string
 const usage = `Dauda — Linux sandboxes for coding agents
 
   dam <claude|opencode|opencode2|codex|shell> [options] [project] [-- args...]
+  dam ui [--profile NAME] [project] Live dashboard (also: dam dashboard)
+  dam aliases [bash|zsh|fish|sh] [options] [AGENT...]
+                                    Print shell aliases (see dam aliases --help)
   dam list [--json]                 Show live sandboxes and pin changes
   dam enter ID [-- bash-args...]    Open a shell in an existing sandbox
   dam endpoint ID                   Print the Codex Unix socket URL
@@ -235,12 +238,17 @@ func run(args []string) error {
 		fmt.Println("dam 0.1.0")
 		return nil
 	}
+	if args[0] == "aliases" {
+		return emitAliases(args[1:], os.Stdout)
+	}
 	p, err := userPaths()
 	if err != nil {
 		return err
 	}
 	verb, args := args[0], args[1:]
 	switch verb {
+	case "ui", "dashboard", "tui":
+		return p.dashboard(args)
 	case "watch":
 		return p.watch(args)
 	case "realize", "update", "rollback":

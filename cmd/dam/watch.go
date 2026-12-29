@@ -99,21 +99,21 @@ func (r releases) status(agent string, pin artifact) string {
 	return strings.Join(status, ", ")
 }
 
-func fetchJSON(url string, dest any) error {
+func fetchJSON(ctx context.Context, url string, dest any) error {
 	// curl is already part of the sandbox toolset. Ignore ~/.curlrc.
-	b, err := exec.Command(tool("curl"), "-qfsS", "--max-time", "20", "--max-filesize", "2097152", url).Output()
+	b, err := exec.CommandContext(ctx, tool("curl"), "-qfsS", "--max-time", "20", "--max-filesize", "2097152", url).Output()
 	if err != nil {
 		return fmt.Errorf("curl: %w", err)
 	}
 	return json.Unmarshal(b, dest)
 }
 
-func publisher(agent string) release {
+func publisher(ctx context.Context, agent string) release {
 	var data struct {
 		Version string
 		Tag     string `json:"tag_name"`
 	}
-	if err := fetchJSON(agents[agent].releaseURL, &data); err != nil {
+	if err := fetchJSON(ctx, agents[agent].releaseURL, &data); err != nil {
 		return release{Failure: err.Error()}
 	}
 	if agent == "opencode" {
@@ -139,18 +139,18 @@ in builtins.mapAttrs (name: _: select name) {
   claude-code = null; opencode = null; opencode2 = null; codex = null;
 }`
 
-func catalog() (map[string]release, error) {
+func catalog(ctx context.Context) (map[string]release, error) {
 	// Resolve the head explicitly. Nix may silently reuse a cached ref when
 	// offline. Only evaluate a pinned, pure flake, and build that exact revision.
 	var head struct{ Object struct{ SHA string } }
-	if err := fetchJSON("https://api.github.com/repos/numtide/llm-agents.nix/git/ref/heads/main", &head); err != nil {
+	if err := fetchJSON(ctx, "https://api.github.com/repos/numtide/llm-agents.nix/git/ref/heads/main", &head); err != nil {
 		return nil, err
 	}
 	rev := head.Object.SHA
 	if !validRev.MatchString(rev) {
 		return nil, errors.New("invalid Numtide revision")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	source := "github:numtide/llm-agents.nix/" + rev + "#packages." + nixSystem
 	c := exec.CommandContext(ctx, nixBin+"/nix", "--extra-experimental-features", "nix-command flakes", "eval", "--no-write-lock-file", "--json", source, "--apply", catalogExpr)
@@ -217,15 +217,40 @@ type report struct {
 	Error   string `json:"error,omitempty"`
 }
 
-func (p paths) check(agent string, fresh releases, auto bool) (report, error) {
+func fetchReleases(ctx context.Context, names []string) []releases {
+	out := make([]releases, len(names))
+	var wg sync.WaitGroup
+	for i, agent := range names {
+		wg.Go(func() { out[i].Official = publisher(ctx, agent) })
+	}
+	packages, err := catalog(ctx)
+	wg.Wait()
+	for i, agent := range names {
+		out[i].Numtide = packages[agent]
+		if err != nil {
+			out[i].Numtide = release{Failure: err.Error()}
+		}
+	}
+	return out
+}
+
+func (p paths) cacheReleases(agent string, fresh releases) (releases, error) {
 	old := p.cached(agent)
 	r := releases{fresh.Official.fallback(old.Official), fresh.Numtide.fallback(old.Numtide)}
-	if err := writeJSON(p.releaseFile(agent), r); err != nil {
+	if err := os.MkdirAll(filepath.Dir(p.releaseFile(agent)), 0700); err != nil {
+		return r, err
+	}
+	return r, writeJSON(p.releaseFile(agent), r)
+}
+
+func (p paths) check(agent string, fresh releases, auto bool) (report, error) {
+	r, err := p.cacheReleases(agent, fresh)
+	if err != nil {
 		return report{}, err
 	}
 	row := report{Agent: agent, Profile: p.profile, releases: r}
 	if auto {
-		if _, err := p.selectPackage(agent, "update", "", "", &r); err != nil {
+		if _, err := p.selectPackage(context.Background(), agent, pinRequest{method: "update", auto: &r}); err != nil {
 			row.Error = err.Error()
 		}
 	}
@@ -313,18 +338,9 @@ func (p paths) watch(args []string) error {
 		}
 		p.profile = *profile
 	}
-	if err := os.MkdirAll(filepath.Join(p.state, "releases"), 0700); err != nil {
-		return err
-	}
 	last := map[string]report{}
 	for {
-		pub := make([]release, len(names))
-		var wg sync.WaitGroup
-		for i, agent := range names {
-			wg.Go(func() { pub[i] = publisher(agent) })
-		}
-		packages, err := catalog()
-		wg.Wait()
+		fresh := fetchReleases(context.Background(), names)
 		live, e := p.sessions()
 		if e != nil {
 			return e
@@ -332,11 +348,7 @@ func (p paths) watch(args []string) error {
 		header, failed := false, false
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 		for i, agent := range names {
-			n := packages[agent]
-			if err != nil {
-				n = release{Failure: err.Error()}
-			}
-			row, e := p.check(agent, releases{pub[i], n}, *auto)
+			row, e := p.check(agent, fresh[i], *auto)
 			if e != nil {
 				return e
 			}
