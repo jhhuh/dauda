@@ -35,7 +35,9 @@ type artifact struct {
 	Executable string `json:"executable"`
 }
 
-var validStore = regexp.MustCompile("^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[a-zA-Z0-9+._?=-]+$")
+const storeRoot = "/nix/store"
+
+var validStore = regexp.MustCompile("^" + storeRoot + "/[0-9abcdfghijklmnpqrsvwxyz]{32}-[a-zA-Z0-9+._?=-]+$")
 var profileName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
 var validRev = regexp.MustCompile("^[0-9a-f]{40}$")
 
@@ -48,19 +50,80 @@ func readArtifact(link, agent string) (artifact, error) {
 		return artifact{}, fmt.Errorf("invalid Nix output %q", path)
 	}
 	a := artifact{1, path, "bin/" + agent}
-	entry := filepath.Join(path, a.Executable)
-	target, err := filepath.EvalSymlinks(entry)
-	if err != nil {
-		return artifact{}, err
-	}
-	st, err := os.Stat(target)
-	if err != nil {
-		return artifact{}, err
-	}
-	if !within("/nix/store", target) || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 {
-		return artifact{}, fmt.Errorf("expected a Nix executable at %s", entry)
+	entry := path + "/" + a.Executable
+	if err := checkStoreExecutable(storeRoot, entry); err != nil {
+		return artifact{}, fmt.Errorf("invalid Nix executable %q: %w", entry, err)
 	}
 	return a, nil
+}
+
+// A final path inside the store is insufficient if an earlier link points
+// through mutable host state. Walk in lookup order, including each "..".
+// Nix outputs often contain absolute links into other store outputs.
+func checkStoreExecutable(store, entry string) error {
+	root, err := os.OpenRoot(store)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	outside := errors.New("path leaves the Nix store")
+	rel, ok := strings.CutPrefix(entry, store+"/")
+	if !ok {
+		return outside
+	}
+	pending := strings.Split(rel, "/")
+	dir := "."
+	links := 0
+	for len(pending) > 0 {
+		part := pending[0]
+		pending = pending[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if dir == "." {
+				return outside
+			}
+			dir = filepath.Dir(dir)
+			continue
+		}
+		if dir == "." && !validStore.MatchString(storeRoot+"/"+part) {
+			return fmt.Errorf("invalid store object %q", part)
+		}
+		name := filepath.Join(dir, part)
+		st, err := root.Lstat(name)
+		if err != nil {
+			return err
+		}
+		switch {
+		case st.Mode()&os.ModeSymlink != 0:
+			links++
+			if links > 40 {
+				return syscall.ELOOP
+			}
+			target, err := root.Readlink(name)
+			if err != nil {
+				return err
+			}
+			if filepath.IsAbs(target) {
+				target, ok = strings.CutPrefix(target, store+"/")
+				if !ok {
+					return outside
+				}
+				dir = "."
+			}
+			pending = append(strings.Split(target, "/"), pending...)
+		case st.IsDir():
+			dir = name
+		case len(pending) != 0:
+			return syscall.ENOTDIR
+		case st.Mode().IsRegular() && st.Mode().Perm()&0111 != 0:
+			return nil
+		default:
+			return errors.New("expected a regular executable file")
+		}
+	}
+	return errors.New("executable resolves to a directory")
 }
 
 func lock(dir string) (*os.File, error) {

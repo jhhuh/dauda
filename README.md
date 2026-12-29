@@ -162,10 +162,15 @@ dam update codex --from github:jhhuh/dauda#codex
 ```
 
 A custom installable must have the matching executable under `bin/`.
-Dauda validates it before switching. `dam rollback codex` swaps the current
-and previous selections. Each live instance holds its own GC root, even
-after multiple profile changes. `dam list` compares store paths, so a rebuild
-with an unchanged version can still show **renewal available**.
+Before switching or exporting a pin, Dauda checks that the executable and
+every link on its path stay within Nix store outputs. Relative links and
+absolute links to other outputs work. A link through a mutable host profile
+is rejected even if it currently resolves back into the store.
+
+`dam rollback codex` swaps the current and previous selections. Each live
+instance holds its own GC root, even after multiple profile changes.
+`dam list` compares store paths, so a rebuild with an unchanged version
+can still show **renewal available**.
 
 An external supervisor can use `dam realize AGENT --json --out-link PATH`
 to retain a separate GC root. Choose a new link name. The provisional JSON
