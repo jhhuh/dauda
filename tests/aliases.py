@@ -41,9 +41,10 @@ printf '%s\\0' "$@"
                      "--", "--profile", "goat"]
     cmd += ["command codex --version", load % " --undo", "codex --version",
             load % " --private --profile trial opencode2", "opencode2 run test",
-            "opencode --version", load % " --undo opencode2", "opencode2 --version"]
+            "opencode --version", load % " --undo opencode2", "opencode2 --version",
+            load % " --preset review opencode2", "opencode2 --version"]
     expected += ["host", "host", "opencode2", "--profile", "trial", "--private", "--",
-                 "run", "test", "host", "host"]
+                 "run", "test", "host", "host", "opencode2", "--preset", "review", "--", "--version"]
     # Source as a startup script. Some shells parse all of a -c command
     # before any aliases in that command have been defined.
     script = home / "startup"

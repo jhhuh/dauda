@@ -61,7 +61,11 @@ func (p paths) projectState(o options) string {
 	if o.private || o.agent == "shell" {
 		mode = "private"
 	}
-	return filepath.Join(p.state, "projects", o.key(), o.profile, mode)
+	root := filepath.Join(p.state, "projects", o.key(), o.profile)
+	if o.preset != "" {
+		root = filepath.Join(root, "presets", o.preset)
+	}
+	return filepath.Join(root, mode)
 }
 
 func (p paths) stateMounts(s *sandbox, o options) error {
@@ -310,6 +314,9 @@ func (p paths) sandbox(s *sandbox, o options, id string, a artifact) error {
 		return errors.New("missing Nix runtime paths, build dam with the flake")
 	}
 	path := tools + ":" + p.home + "/.local/bin"
+	for i := len(o.resources.Packages) - 1; i >= 0; i-- {
+		path = o.resources.Packages[i] + "/bin:" + path
+	}
 	if a.StorePath != "" {
 		path = a.StorePath + "/bin:" + path
 	}
@@ -322,6 +329,10 @@ func (p paths) sandbox(s *sandbox, o options, id string, a artifact) error {
 		"XDG_RUNTIME_DIR": runtime, "XDG_CONFIG_HOME": home + "/.config", "XDG_DATA_HOME": home + "/.local/share",
 		"XDG_STATE_HOME": home + "/.local/state", "XDG_CACHE_HOME": home + "/.cache",
 		"DAM_AGENT": o.agent, "DAM_INSTANCE": id, "DAM_PROJECT": o.project, "DAM_SANDBOX": "bubblewrap",
+	}
+	if o.preset != "" {
+		s.env["DAM_PRESET"] = o.preset
+		s.env["DAM_SHARES"] = sharesDir
 	}
 	for _, k := range []string{"TERM", "COLORTERM", "NO_COLOR", "USER", "LOGNAME", "TZ"} {
 		s.forward(k)
@@ -358,6 +369,9 @@ func (p paths) sandbox(s *sandbox, o options, id string, a artifact) error {
 		return err
 	}
 	if err := p.grants(s, o); err != nil {
+		return err
+	}
+	if err := p.shareResources(s, o); err != nil {
 		return err
 	}
 	if err := s.environment(); err != nil {

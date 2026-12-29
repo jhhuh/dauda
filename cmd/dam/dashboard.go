@@ -22,8 +22,9 @@ the current directory. Use dam dashboard or dam tui for the same view.
 
 Local state refreshes every second. Press r for a release check. Opening
 the dashboard alone never checks the network or changes a package.
-Tab switches tables. Arrows or j/k move. Enter opens a sandbox shell or
-a launch form. Press ? for all actions and q to quit.
+Tab switches tables. Arrows or j/k move. Enter opens an instance shell or
+a launch form. Press v to visit instances of a package, n for a new one,
+c in the launch form to review presets, ? for all actions and q to quit.
 `
 
 type uiPin struct {
@@ -86,11 +87,16 @@ type dashboard struct {
 	message, problem, busy string
 	// Keep a snapshot of the item the user actually saw. A refresh must
 	// never redirect a confirmation to the next item in a table.
-	dialog string
-	scroll int
-	target session
-	pin    uiPin
-	launch options
+	dialog        string
+	scroll        int
+	target        session
+	pin           uiPin
+	launch        options
+	presets       []string
+	presetIndex   int
+	review        options
+	reviewProblem string
+	reviewReady   bool
 }
 
 func (p paths) dashboard(args []string) error {
@@ -331,6 +337,18 @@ func (d *dashboard) launchKey(key string) uiAction {
 		if o.agent != "shell" {
 			o.shell = !o.shell
 		}
+	case "c":
+		names, err := d.root.presetNames()
+		d.dialog, d.presets, d.presetIndex = "preset", names, 0
+		d.reviewReady, d.reviewProblem, d.scroll = false, "", 0
+		switch {
+		case err != nil:
+			d.reviewProblem = err.Error()
+		case len(names) == 0:
+			d.reviewProblem = "No user presets. See dam presets --help."
+		default:
+			d.previewPreset()
+		}
 	case "enter":
 		d.dialog = ""
 		opts := *o
@@ -348,24 +366,78 @@ func (d *dashboard) launchKey(key string) uiAction {
 	return uiAction{}
 }
 
+func (d *dashboard) previewPreset() {
+	d.review = d.launch
+	d.reviewReady, d.reviewProblem, d.scroll = false, "", 0
+	if err := d.root.applyPreset(&d.review, d.presets[d.presetIndex]); err != nil {
+		d.reviewProblem = err.Error()
+	}
+}
+
 func (d *dashboard) openLaunch(bare bool) {
-	dir, err := d.root.canonical(d.project)
+	o := options{agent: "shell", project: d.project, fresh: true, shell: bare, noNet: offline == "true"}
+	if d.onPins {
+		pin := d.pins[d.selPin]
+		o.profile = pin.profile
+		if !bare {
+			o.agent = pin.agent
+		}
+	} else {
+		s := d.live[d.selSession]
+		o.profile = s.Profile
+		if !bare {
+			// Another instance uses the current pin. Never copy arbitrary host
+			// grants, credentials or command arguments from the previous launch.
+			o.agent, o.project = s.Agent, s.Project
+			o.noNet, o.private = o.noNet || s.NoNetwork, s.Private
+			o.shell = s.Agent == "shell" || s.Mode == "shell"
+		}
+	}
+	dir, err := d.root.canonical(o.project)
 	if err != nil {
 		d.message = err.Error()
 		return
 	}
-	agent, profile := "shell", d.profile
-	if d.onPins {
-		pin := d.pins[d.selPin]
-		profile = pin.profile
-		if !bare {
-			agent = pin.agent
-		}
-	} else {
-		profile = d.live[d.selSession].Profile
-	}
-	d.launch = options{agent: agent, profile: profile, project: dir, fresh: true, shell: bare, noNet: offline == "true"}
+	o.project = dir
+	d.launch = o
 	d.dialog = "launch"
+}
+
+// Follow an agent/profile across projects, including instances using older
+// builds. Keep the rest of the table visible and the matching pin selected.
+func (d *dashboard) visitInstance() {
+	if !d.onPins {
+		s := d.live[d.selSession]
+		if s.Agent == "shell" {
+			d.message = "A bare shell has no agent package."
+			return
+		}
+		d.selPin = slices.IndexFunc(d.pins, func(p uiPin) bool {
+			return p.agent == s.Agent && p.profile == s.Profile
+		})
+		if d.selPin < 0 {
+			d.selPin = 0
+			d.message = "Package unavailable."
+			return
+		}
+	}
+	p := d.pins[d.selPin]
+	var matches []int
+	for i, s := range d.live {
+		if s.Agent == p.agent && s.Profile == p.profile {
+			matches = append(matches, i)
+		}
+	}
+	if len(matches) == 0 {
+		d.message = "No instances for this package. Press Enter to launch."
+		return
+	}
+	next := 0
+	if !d.onPins {
+		next = (slices.Index(matches, d.selSession) + 1) % len(matches)
+	}
+	d.onPins, d.selSession = false, matches[next]
+	d.message = fmt.Sprintf("%s / %s   instance %d of %d   v next   2 package", p.agent, p.profile, next+1, len(matches))
 }
 
 func (d *dashboard) key(key string) uiAction {
@@ -374,9 +446,21 @@ func (d *dashboard) key(key string) uiAction {
 	}
 	if d.dialog != "" {
 		switch {
+		case d.dialog == "preset" && (key == "esc" || key == "q"):
+			d.dialog, d.scroll = "launch", 0
+		case d.dialog == "preset" && len(d.presets) != 0 && (key == "left" || key == "right" || key == "c"):
+			step := 1
+			if key == "left" {
+				step = -1
+			}
+			d.presetIndex = (d.presetIndex + step + len(d.presets)) % len(d.presets)
+			d.previewPreset()
+		case d.dialog == "preset" && key == "y" && d.reviewReady:
+			d.launch = d.review
+			return d.launchKey("enter")
 		case key == "esc" || key == "q":
 			d.dialog = ""
-		case d.dialog == "help" || d.dialog == "info":
+		case d.dialog == "help" || d.dialog == "info" || d.dialog == "preset":
 			switch key {
 			case "j", "down":
 				d.scroll++
@@ -387,7 +471,9 @@ func (d *dashboard) key(key string) uiAction {
 			case "page-down":
 				d.scroll += 5
 			default:
-				d.dialog = ""
+				if d.dialog != "preset" {
+					d.dialog = ""
+				}
 			}
 		case d.dialog == "launch":
 			return d.launchKey(key)
@@ -413,6 +499,10 @@ func (d *dashboard) key(key string) uiAction {
 		d.onPins = true
 	case "p":
 		d.cycleProfile()
+	case "v":
+		d.visitInstance()
+	case "n":
+		d.openLaunch(false)
 	case "i":
 		d.dialog = "info"
 	case "j", "k", "up", "down", "page-up", "page-down", "home", "end", "g", "G":

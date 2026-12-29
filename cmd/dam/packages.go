@@ -61,6 +61,14 @@ func readArtifact(link, agent string) (artifact, error) {
 // through mutable host state. Walk in lookup order, including each "..".
 // Nix outputs often contain absolute links into other store outputs.
 func checkStoreExecutable(store, entry string) error {
+	return checkStorePath(store, entry, false)
+}
+
+func checkStoreDirectory(store, entry string) error {
+	return checkStorePath(store, entry, true)
+}
+
+func checkStorePath(store, entry string, directory bool) error {
 	root, err := os.OpenRoot(store)
 	if err != nil {
 		return err
@@ -117,11 +125,16 @@ func checkStoreExecutable(store, entry string) error {
 			dir = name
 		case len(pending) != 0:
 			return syscall.ENOTDIR
+		case directory:
+			return syscall.ENOTDIR
 		case st.Mode().IsRegular() && st.Mode().Perm()&0111 != 0:
 			return nil
 		default:
 			return errors.New("expected a regular executable file")
 		}
+	}
+	if directory && dir != "." {
+		return nil
 	}
 	return errors.New("executable resolves to a directory")
 }

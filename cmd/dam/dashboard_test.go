@@ -152,6 +152,52 @@ func TestDashboardBoundaries(t *testing.T) {
 	}
 }
 
+func TestDashboardInstances(t *testing.T) {
+	d := newTestUI(t)
+	d.live = []session{
+		{ID: "opencode2-1000000001", Agent: "opencode2", Profile: "default", Project: d.project,
+			Private: true, NoNetwork: true, Mode: "shell", HasGrants: true, Grants: []string{"git"}},
+		{ID: "opencode2-1000000002", Agent: "opencode2", Profile: "other", Project: d.project},
+		{ID: "opencode2-1000000003", Agent: "opencode2", Profile: "default", Project: d.project, Status: "renewal available"},
+	}
+	d.key("v")
+	if !d.onPins || !strings.Contains(d.message, "No instances") {
+		t.Fatal("unrelated package acquired an instance")
+	}
+	for i, pin := range d.pins {
+		if pin.agent == "opencode2" {
+			d.selPin = i
+			d.pins[i].live = 2
+		}
+	}
+	d.key("i")
+	info := strings.Join(d.render(90, 40, false), "\n")
+	if !strings.Contains(info, d.live[0].ID) || strings.Contains(info, d.live[1].ID) || !strings.Contains(info, d.live[2].ID) {
+		t.Fatalf("package details showed wrong instances: %s", info)
+	}
+	d.key("esc")
+	for _, want := range []int{0, 2, 0} {
+		d.key("v")
+		if d.onPins || d.selSession != want {
+			t.Fatalf("wanted instance %d, selected %d", want, d.selSession)
+		}
+	}
+	for _, n := range []int{40, 60, 80, 110} {
+		table := strings.Join(d.render(n, 26, false), "\n")
+		for _, s := range d.live {
+			if !strings.Contains(table, s.ID) {
+				t.Fatalf("missing ID at width %d: %s", n, table)
+			}
+		}
+	}
+	d.project = "/not-the-instance-project"
+	d.key("n")
+	o := d.launch
+	if !o.fresh || !o.private || !o.noNet || !o.shell || o.hasGrants() || o.project != d.live[0].Project || o.agent != "opencode2" {
+		t.Fatalf("unexpected sibling launch %+v", o)
+	}
+}
+
 func TestDashboardLayout(t *testing.T) {
 	d := newTestUI(t)
 	bad := "long" + strings.Repeat("벽", 40) + "\x1b]52;c;INJECT\a\n\t\r\u202e"

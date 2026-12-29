@@ -22,6 +22,7 @@ const usage = `Dauda — Linux sandboxes for coding agents
   dam ui [--profile NAME] [project] Live dashboard (also: dam dashboard)
   dam aliases [bash|zsh|fish|sh] [options] [AGENT...]
                                     Print shell aliases (see dam aliases --help)
+  dam presets [NAME]                List user presets or print a validated preset
   dam list [--json]                 Show live sandboxes and pin changes
   dam enter ID [-- bash-args...]    Open a shell in an existing sandbox
   dam endpoint ID                   Print the Codex Unix socket URL
@@ -37,6 +38,7 @@ const usage = `Dauda — Linux sandboxes for coding agents
 
 Options go before the project (default "."). Use -- before agent flags.
   --profile NAME  Select an independent set of agent pins (default "default")
+  --preset NAME   Start a new instance with a named set of resources
   --private       Use isolated, persistent project state instead of host login
   --host-state    Share selected agent config, history and credentials (default)
   --no-network    Give the sandbox a separate network namespace
@@ -64,6 +66,8 @@ default. Use --private to keep your existing agent login out of the sandbox.
 type options struct {
 	stdio, server, audio, gpu                      bool
 	agent, project, profile                        string
+	preset                                         string
+	resources                                      preset
 	args                                           []string
 	private, host, shell, tmux, enter, stop, fresh bool
 	noNet, nix, git, gh, ghConfig, ssh, display    bool
@@ -76,6 +80,13 @@ func parseLaunch(agent string, args []string) (options, error) {
 	fs.SetOutput(io.Discard)
 	showVersion := fs.Bool("version", false, "")
 	fs.StringVar(&o.profile, "profile", "default", "")
+	fs.Func("preset", "", func(name string) error {
+		if !profileName.MatchString(name) || o.preset != "" {
+			return errors.New("expected one preset name")
+		}
+		o.preset = name
+		return nil
+	})
 	for name, v := range map[string]*bool{
 		"private": &o.private, "host-state": &o.host, "shell": &o.shell, "tmux": &o.tmux,
 		"enter": &o.enter, "stop": &o.stop, "new": &o.fresh, "no-network": &o.noNet,
@@ -124,23 +135,35 @@ func parseLaunch(agent string, args []string) (options, error) {
 		o.fresh = true
 		url := "stdio://"
 		if o.server {
-			url = "unix:///run/dauda/rpc.sock"
+			url = "unix://" + rpcDir + "/rpc.sock"
 		}
 		o.args = []string{"app-server", "--listen", url}
 	}
-	if o.private && o.host {
-		return o, errors.New("choose either --private or --host-state")
+	if o.preset != "" {
+		o.fresh = true
 	}
 	if o.enter && o.stop || o.fresh && (o.enter || o.stop) || o.stop && (o.tmux || len(o.args) > 0) {
 		return o, errors.New("incompatible session options")
 	}
-	if o.noNet && (o.nix || o.ssh || o.display || o.audio) {
-		return o, errors.New("--no-network cannot forward host sockets through --nix, --ssh-agent, --display or --audio")
-	}
 	if o.enter {
 		o.shell = true
 	}
-	return o, nil
+	return o, o.validateAccess()
+}
+
+func (o options) validateAccess() error {
+	if o.private && o.host {
+		return errors.New("choose either --private or --host-state")
+	}
+	if o.noNet && (o.nix || o.ssh || o.display || o.audio) {
+		return errors.New("--no-network cannot forward host sockets through --nix, --ssh-agent, --display or --audio")
+	}
+	for _, k := range o.env {
+		if !envName.MatchString(k) || reserved(k) {
+			return errors.New("invalid or reserved environment variable name")
+		}
+	}
+	return nil
 }
 
 type paths struct{ home, state, profile string }
@@ -251,6 +274,8 @@ func run(args []string) error {
 		return p.dashboard(args)
 	case "watch":
 		return p.watch(args)
+	case "presets":
+		return p.presets(args)
 	case "realize", "update", "rollback":
 		return p.packageCommand(verb, args)
 	case "doctor":
@@ -272,6 +297,11 @@ func run(args []string) error {
 	o.project, err = p.canonical(o.project)
 	if err != nil {
 		return err
+	}
+	if o.preset != "" {
+		if err := p.applyPreset(&o, o.preset); err != nil {
+			return err
+		}
 	}
 	return p.launch(o)
 }

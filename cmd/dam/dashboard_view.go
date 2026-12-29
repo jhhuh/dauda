@@ -183,14 +183,14 @@ func (d *dashboard) summary(full bool) string {
 func (d *dashboard) snapshot(out io.Writer) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintf(w, "DAUDA   %s   %s\n\n", d.scope(), d.summary(true))
-	fmt.Fprintln(w, "Sessions")
+	fmt.Fprintln(w, "Instances")
 	if len(d.live) == 0 {
 		fmt.Fprintln(w, "No live sessions.")
 	} else {
-		fmt.Fprintln(w, "INSTANCE\tPROFILE\tRUNNING\tSTATE\tNETWORK\tAGE\tSTATUS\tPROJECT")
+		fmt.Fprintln(w, "INSTANCE\tPROFILE\tPRESET\tRUNNING\tSTATE\tNETWORK\tAGE\tSTATUS\tPROJECT")
 		for _, s := range d.live {
 			state, net := access(s)
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", uiText(s.ID), s.Profile, packageLabel(s.Agent, s.Artifact), state, net, ago(s.Started), s.Status, uiText(s.Project))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", uiText(s.ID), s.Profile, uiText(s.Preset), packageLabel(s.Agent, s.Artifact), state, net, ago(s.Started), s.Status, uiText(s.Project))
 		}
 	}
 	fmt.Fprintln(w, "\nAgent packages")
@@ -321,7 +321,7 @@ func (d *dashboard) sessionTable(v *screen, limit int) {
 	if !d.onPins && d.profile == "" && v.w < 62 {
 		label = d.live[d.selSession].Profile + " · " + label
 	}
-	v.section("1  Sessions", label, !d.onPins)
+	v.section("1  Instances", label, !d.onPins)
 	if len(d.live) == 0 {
 		v.line(muted, "   No live sessions. Enter to launch.")
 		return
@@ -345,17 +345,29 @@ func (d *dashboard) sessionTable(v *screen, limit int) {
 	if v.w >= 112 && profile != 0 {
 		profile = 16
 	}
+	// An agent and project can have multiple instances with identical
+	// versions and permissions. Keep the full ID even in narrow terminals.
+	idW, presetW := 11, 0
+	for _, s := range d.live {
+		idW = max(idW, min(21, width(s.ID)+1))
+		if s.Preset != "" && v.w >= 74 {
+			presetW = 12
+		}
+	}
+	if presetW > 0 && v.w < 96 {
+		profile = 0
+	}
 	statusW := min(18, v.w/3)
-	projectW := max(5, v.w-2-11-profile-ver-state-net-age-statusW)
-	draw := func(i int, agent, project, name, version, access, network, elapsed, status string) {
-		left := column(agent, 11) + column(shortPath(project, projectW-1), projectW) + column(name, profile) + column(version, ver) + column(access, state) + column(network, net) + column(elapsed, age)
+	projectW := max(5, v.w-2-idW-presetW-profile-ver-state-net-age-statusW)
+	draw := func(i int, id, project, name, preset, version, access, network, elapsed, status string) {
+		left := column(id, idW) + column(shortPath(project, projectW-1), projectW) + column(name, profile) + column(preset, presetW) + column(version, ver) + column(access, state) + column(network, net) + column(elapsed, age)
 		v.tableRow(!d.onPins && i == d.selSession, i < 0, left, status)
 	}
-	draw(-1, "AGENT", "PROJECT", "PROFILE", "RUNNING", "STATE", "NET", "AGE", "STATUS")
+	draw(-1, "INSTANCE", "PROJECT", "PROFILE", "PRESET", "RUNNING", "STATE", "NET", "AGE", "STATUS")
 	for i := start; i < end; i++ {
 		s := d.live[i]
 		state, network := access(s)
-		draw(i, s.Agent, d.path(s.Project), s.Profile, packageLabel(s.Agent, s.Artifact), state, network, ago(s.Started), s.Status)
+		draw(i, s.ID, d.path(s.Project), s.Profile, s.Preset, packageLabel(s.Agent, s.Artifact), state, network, ago(s.Started), s.Status)
 	}
 }
 
@@ -382,8 +394,8 @@ func (d *dashboard) packageTable(v *screen, limit int) {
 	if v.w >= 68 && d.profile == "" {
 		profile = 11
 	}
-	if v.w >= 84 {
-		live = 6
+	if v.w >= 45 {
+		live = 5
 	}
 	if v.w >= 100 && profile != 0 {
 		profile = 17
@@ -442,6 +454,11 @@ func (d *dashboard) details(v *screen, full bool) {
 			if p.current.StorePath != "" {
 				v.pair("Program", p.current.Executable)
 			}
+			for _, s := range d.live {
+				if s.Agent == p.agent && s.Profile == p.profile {
+					v.pair("Instance", s.ID+" · "+s.Status+" · "+d.path(s.Project))
+				}
+			}
 			v.line("", "")
 			v.line(muted, "  Updates change future launches. Existing sessions keep their build.")
 		}
@@ -459,6 +476,9 @@ func (d *dashboard) details(v *screen, full bool) {
 	v.section(s.ID+" / "+s.Profile, ago(s.Started)+" old", true)
 	v.pair("Project", shortPath(d.path(s.Project), v.w-12))
 	v.pair("Access", state+" state · network "+net+" · "+mode)
+	if s.Preset != "" {
+		v.pair("Preset", s.Preset)
+	}
 	if s.Endpoint != "" {
 		v.pair("Client", fmt.Sprintf(`command codex --remote "$(dam endpoint %s)"`, s.ID))
 	}
@@ -476,6 +496,9 @@ func (d *dashboard) details(v *screen, full bool) {
 		v.pair("Release", s.Release)
 	}
 	if full {
+		for _, path := range s.Packages {
+			v.pair("Tool", path)
+		}
 		v.pair("Started", s.Started.Local().Format(time.RFC3339))
 		v.pair("PID", fmt.Sprint(s.NS.PID))
 		v.pair("Status", s.Status)
@@ -557,14 +580,14 @@ func (d *dashboard) render(cols, rows int, color bool) []string {
 		msg = d.problem
 	}
 	if msg == "" {
-		msg = "  Enter shell   x stop   i details   s new shell"
+		msg = "  Enter shell   n new   v next instance   i details   x stop   s shell"
 		if d.onPins {
-			msg = "  Enter launch   u update   b rollback   i details   s shell"
+			msg = "  Enter launch   v instances   u update   b rollback   i details   s shell"
 		}
 		if width(msg) > v.w {
-			msg = "Enter shell  x stop  i details"
+			msg = "Enter shell  n new  v next  i  x stop"
 			if d.onPins {
-				msg = "Enter run  u update  b undo  i info"
+				msg = "Enter run  v instances  u  b  i info"
 			}
 		}
 	}
@@ -578,7 +601,7 @@ func (d *dashboard) render(cols, rows int, color bool) []string {
 
 func (d *dashboard) drawDialog(v *screen) {
 	title, keys := "", "Esc back"
-	v.wrap = d.dialog == "help" || d.dialog == "info"
+	v.wrap = d.dialog == "help" || d.dialog == "info" || d.dialog == "preset"
 	if !v.wrap && d.needsSpace(v.w+2, v.h) {
 		v.line(warn, "Resize to review this action.")
 		v.bottom("", "Esc cancel")
@@ -590,9 +613,12 @@ func (d *dashboard) drawDialog(v *screen) {
 	switch d.dialog {
 	case "help":
 		v.section("Keyboard", "", true)
-		v.pair("Tab / 1 2", "Switch tables or jump to sessions / packages")
+		v.pair("Tab / 1 2", "Switch tables or jump to instances / packages")
 		v.pair("↑↓ / j k", "Move selection · g/G first/last · PgUp/PgDn scroll")
-		v.pair("Enter", "Open shell in session or launch chosen package")
+		v.pair("Enter", "Open shell in instance or launch chosen package")
+		v.pair("v", "Visit instances of this agent and profile · repeat to cycle")
+		v.pair("n", "New instance using the current pin · review grants again")
+		v.pair("c", "In a launch form, review resource presets before starting")
 		v.pair("i / p", "Inspect selection / cycle profiles")
 		v.pair("r", "Check publishers and Numtide on the host")
 		v.pair("s", "New shell with no agent")
@@ -605,6 +631,54 @@ func (d *dashboard) drawDialog(v *screen) {
 		v.line(muted, "  Launches use a new namespace. Exiting ends that sandbox.")
 	case "info":
 		d.details(v, true)
+	case "preset":
+		d.reviewReady = false
+		title = "Project writable · review all requested access"
+		keys = "←→ choose   Esc back"
+		count := ""
+		if len(d.presets) != 0 {
+			count = fmt.Sprintf("%d / %d", d.presetIndex+1, len(d.presets))
+		}
+		v.section("Review preset", count, true)
+		if len(d.presets) != 0 {
+			v.pair("Preset", d.presets[d.presetIndex])
+		}
+		if d.reviewProblem != "" {
+			v.pair("Error", d.reviewProblem)
+			title = "Cannot launch with this preset."
+			break
+		}
+		o := d.review
+		v.pair("Agent", o.agent+" / "+o.profile)
+		v.pair("Project", o.project)
+		state, net := access(session{Agent: o.agent, Private: o.private, NoNetwork: o.noNet})
+		v.pair("Access", state+" state · network "+net)
+		if !o.private && o.agent != "shell" {
+			v.pair("Host", "Writable login, settings and history")
+		}
+		if o.nix {
+			v.pair("Warning", "The Nix daemon can grant extensive host privileges.")
+		}
+		if grants := o.grants(); len(grants) > 0 {
+			v.pair("Grants", strings.Join(grants, ", "))
+		}
+		if len(o.env) > 0 {
+			v.pair("Env", strings.Join(o.env, ", "))
+		}
+		for _, share := range o.resources.Shares {
+			mode := "Read only"
+			if share.Writable {
+				mode = "Writable"
+			}
+			v.pair(mode, share.Path+" → "+sharesDir+"/"+share.Name)
+		}
+		for _, pkg := range o.resources.Packages {
+			v.pair("Tool", pkg)
+		}
+		d.reviewReady = len(v.rows) <= v.h-2+d.scroll
+		if d.reviewReady {
+			keys = "←→ choose   y start   Esc back"
+		}
 	case "stop":
 		s := d.target
 		v.section("Stop session?", "", true)
@@ -673,7 +747,7 @@ func (d *dashboard) drawDialog(v *screen) {
 		if o.nix {
 			title = "The host Nix daemon can grant extensive host privileges."
 		}
-		keys = "Enter start   Esc cancel"
+		keys = "Enter start   c presets   Esc cancel"
 	}
 	if len(v.rows) > v.h-2 {
 		n := v.h - 4
@@ -681,6 +755,12 @@ func (d *dashboard) drawDialog(v *screen) {
 		start := 2 + d.scroll
 		v.rows = append(v.rows[:2], v.rows[start:start+n]...)
 		keys = "↑↓ scroll   Esc back"
+		if d.dialog == "preset" {
+			keys = "←→ choose   ↑↓ scroll   Esc back"
+			if d.reviewReady {
+				keys = "←→ choose   ↑↓   y start   Esc back"
+			}
+		}
 	}
 	v.bottom(title, keys)
 }

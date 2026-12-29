@@ -22,7 +22,6 @@ nix profile install github:jhhuh/dauda
 cd /path/to/project
 dam ui
 dam claude
-dam opencode
 dam opencode2
 dam codex
 dam shell
@@ -33,6 +32,8 @@ the corresponding package from [Numtide’s catalog](https://github.com/numtide/
 and pins its exact Nix output. Subsequent launches use the pin. The agent
 on your global PATH is irrelevant. The `dam` package installs only `dam`.
 The bare shell has no selected agent and doesn't fetch one.
+`dam opencode` and `dam opencode2` have independent pins. Both packages
+may provide OpenCode 2.
 
 Put Dauda flags **before** the project. Use `--` to pass arguments unchanged
 to the agent. The project defaults to the current directory.
@@ -72,10 +73,13 @@ run release checks on the host, without changing any pin.
 
 | Key | Action |
 | --- | --- |
-| **Tab**, **1**, **2** | Switch tables, jump to sessions or jump to packages |
+| **Tab**, **1**, **2** | Switch tables, jump to instances or jump to packages |
 | **↑ ↓** or **j k** | Select a row. **g** and **G** jump to the first and last rows. |
-| **Enter** on a session | Open Bash in that sandbox. Exit the shell to return. |
+| **Enter** on an instance | Open Bash in that sandbox. Exit the shell to return. |
 | **Enter** on a package | Review a new launch in the chosen project, then press Enter to start. |
+| **v** | Visit a package's instances across projects. Repeat to cycle. |
+| **n** | Start another instance. From an instance row, use its project, agent, profile and current pin. |
+| **c** in a launch form | Review [resource presets](#resource-presets). Choose with ←/→, scroll with ↑/↓, then press **y** to start. |
 | **s** | Open the launch form for a bare shell. |
 | **i** | Inspect a session or pin, including grants, release checks and Codex connection details. |
 | **r** | Refresh publisher and Numtide versions. A `*` marks a stale value. |
@@ -89,6 +93,47 @@ The dashboard returns when the foreground program exits. A new agent pin
 applies to future launches. Updates, rollbacks and stops require **y** to
 confirm. An update uses the exact Numtide revision shown when available
 and otherwise offers to fetch the latest package.
+
+One package can have many live instances, including several in the same
+project. The **Instances** table shows their unique IDs. **LIVE** counts all
+instances for the agent and profile, including older builds awaiting renewal.
+Press **i** on a package to see their IDs and projects. Press **i** on an
+instance to inspect its actual build, preset, extra packages and grants.
+**n** preserves private and offline settings. Select optional grants and
+presets again. A new instance starts from the current pin.
+
+## Resource presets
+
+A **profile** chooses the agent build. A **preset** chooses additional tools,
+permissions and host resources for a launch. Each launch with a preset starts
+a **new instance**. You can run two presets against the same pin.
+
+Save a JSON file at `~/.config/dauda/presets/work.json` (or use
+`$XDG_CONFIG_HOME/dauda/presets` when configured). For example, to read
+Git settings and an existing `~/reference` directory, use
+
+```json
+{
+  "schema": 1,
+  "grants": ["git"],
+  "shares": [{ "name": "docs", "path": "~/reference" }]
+}
+```
+
+```sh
+dam presets                      # list names
+dam presets work                 # inspect settings without launching
+dam opencode2 --preset work .    # reads /run/dauda/shares/docs
+dam codex --profile trial --preset work --private .
+dam shell --preset work . -- -c 'ls "$DAM_SHARES/docs"'
+```
+
+Dauda only uses explicitly selected presets. It never searches a checkout
+for a configuration file or evaluates a project flake on launch.
+Treat presets as trusted user configuration. Keep secrets out of them.
+For Nix packages, generate the same JSON using
+[`dauda.lib.mkPreset`](docs/presets.md#generate-a-preset-with-nix).
+See [preset fields, examples and access rules](docs/presets.md).
 
 ## Shell aliases
 
@@ -127,6 +172,7 @@ select a separate profile, bypass an alias once, and remove the aliases.
 
 ```bash
 eval "$(dam aliases bash --profile trial --private opencode2 codex)"
+eval "$(dam aliases bash --preset work opencode2)"
 command codex --version
 eval "$(dam aliases bash --undo opencode2 codex)"
 ```
@@ -237,6 +283,7 @@ dam list --json
 dam enter ID                     # open bash inside the running instance
 dam claude --enter ./project     # by agent and project
 dam claude --new ./project       # independent namespace, same project files
+dam opencode2 --new .            # repeat in another terminal for another instance
 dam stop ID                      # immediately terminates this instance
 dam claude --stop ./project
 ```
@@ -315,6 +362,10 @@ State lives under `$XDG_STATE_HOME/dauda`, defaulting to `~/.local/state/dauda`.
 The `profiles` directory stores pins, `instances` tracks running namespaces, and
 `projects` holds private data, cache, local tools and browser profiles.
 `--new` creates fresh namespaces but retains those persistent directories.
+Named presets partition private state, browser profiles, caches and local
+tools by preset name. Instances using the same project, agent, profile,
+state mode and preset can share that storage. The host login remains
+shared unless you request private state.
 Nothing is automatically added to the project.
 
 ## Flake outputs
@@ -343,7 +394,8 @@ nix develop -c python3 -B tests/dashboard.py
 ```
 
 The native checks build the launcher and compatibility names, check
-independence from the agent catalog and exercise the generated shell aliases.
+independence from the agent catalog and exercise the generated shell aliases
+and Nix presets.
 The dashboard test uses a disposable tmux server. The smoke test uses real user namespaces,
 disposable homes, dummy credentials, local clients and all four agent packages.
 It sends no model requests.

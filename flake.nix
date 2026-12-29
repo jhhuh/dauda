@@ -24,6 +24,7 @@
         };
     in
     {
+      lib.mkPreset = import ./nix/preset.nix;
       packages = each packages;
       checks = each (
         system:
@@ -34,9 +35,22 @@
             inherit pkgs;
             agents = { };
           };
+          fixture = pkgs.writeShellScriptBin "opencode2" ''
+            printf 'fixture\n'
+            printf '<%s>\n' "$@"
+          '';
+          preset = self.lib.mkPreset {
+            inherit pkgs;
+            private = true;
+            noNetwork = true;
+            grants = [ "git" ];
+            extraPackages = [ fixture ];
+            env = [ "SAMPLE" ];
+          };
         in
         {
           inherit (p) dam compat no-network;
+          inherit fixture preset;
           aliases =
             pkgs.runCommand "check-dam-aliases"
               {
@@ -57,9 +71,16 @@
               test ! -e ${p.dam}/bin/codex
               touch "$out"
             '';
-          fixture = pkgs.writeShellScriptBin "opencode2" ''
-            printf 'fixture\n'
-            printf '<%s>\n' "$@"
+          preset-check = pkgs.runCommand "check-dam-preset" { nativeBuildInputs = [ pkgs.jq ]; } ''
+            export HOME="$TMPDIR/home"
+            mkdir -p "$HOME/.config/dauda/presets"
+            ln -s ${preset} "$HOME/.config/dauda/presets/trial.json"
+            test "$(${p.dam}/bin/dam presets)" = trial
+            ${p.dam}/bin/dam presets trial | jq -e --arg path "${fixture}" '
+              .schema == 1 and .private and .noNetwork and .packages == [$path] and
+              .grants == ["git"] and .env == ["SAMPLE"]
+            '
+            touch "$out"
           '';
         }
       );

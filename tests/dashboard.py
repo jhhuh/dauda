@@ -96,12 +96,63 @@ def dashboard(tmp, dam, fixture, opencode):
         keys("x")
         assert sid in wait_for("Stop session?")
         keys("Enter")
-        wait_for("Sessions")
+        wait_for("Instances")
         assert listing()[0]["id"] == sid
+
+        presets = home / ".config/dauda/presets"
+        presets.mkdir(parents=True)
+        (presets / "broken.json").write_text('{"schema":2}')
+        (presets / "review.json").write_text(json.dumps({
+            "schema": 1, "private": True, "noNetwork": True,
+            "grants": ["git"], "shares": [{"name": "note", "path": "~/note"}],
+        }))
+        (home / "note").write_text("hello")
+        second = sp.Popen([dam, "opencode2", *trial, "--preset", "review", "--shell", project,
+                           "--", "-ec", "touch ready2; exec sleep 120"], env=env)
+        try:
+            eventually(lambda: (project / "ready2").exists() and len(listing()) == 2)
+            other, = [s for s in listing() if s["id"] != sid]
+            assert other["artifact"] == session["artifact"]
+            assert other["namespace"] != session["namespace"]
+            second_id = other["id"]
+            both = wait_for(second_id)
+            assert sid in both and "2 live" in both and "review" in both and "LIVE" in both
+            keys("v")
+            assert second_id in wait_for("instance 1 of 2")
+            keys("i")
+            assert "ro note" in wait_for("Preset")
+            keys("q", "v")
+            assert sid in wait_for("instance 2 of 2")
+            keys("2", "i")
+            package = wait_for("Updates change")
+            assert sid in package and second_id in package
+            keys("q", "v", "x")
+            assert second_id in wait_for("Stop session?")
+            keys("y")
+            second.wait(timeout=10)
+            wait_for("1 live")
+            assert listing()[0]["id"] == sid
+        finally:
+            if second.poll() is None:
+                second.terminate()
+                second.wait(timeout=10)
+
+        # A sibling keeps privacy and network restrictions. Launch with a
+        # reviewed preset, even if the config is edited during confirmation.
+        keys("1", "n", "c")
+        wait_for("Cannot launch")
+        keys("y", "Right")
+        assert "review" in wait_for("y start")
+        (presets / "review.json").write_text('{"schema":1,"grants":["nix"]}')
+        keys("y")
+        eventually(lambda: len(listing()) == 2 and any(s.get("preset") == "review" for s in listing()))
+        shell('test ! -e /tmp/shared && cat "$DAM_SHARES/note" > proof')
+        assert (project / "proof").read_text() == "hello"
+        assert len(listing()) == 1
 
         pin(opencode)
         wait_for("renewal available")
-        keys("Tab", "Down", "Down", "b")
+        keys("Tab", "b")
         assert "custom" in wait_for("Roll back package?")
         keys("n")
         wait_for("renewal available")
@@ -138,7 +189,7 @@ def dashboard(tmp, dam, fixture, opencode):
         keys("q")
         eventually(lambda: (project / "restored").exists())
         assert (project / "restored").read_text().strip() == "0"
-        print("Dashboard launch, entry, profile changes, rollback, resize, stop and terminal restoration OK")
+        print("Dashboard multi-instance navigation, preset review, entry, rollback, resize, stop and terminal restoration OK")
     finally:
         mux("kill-server", check=False)
         if proc.poll() is None:
@@ -149,7 +200,7 @@ def dashboard(tmp, dam, fixture, opencode):
 if __name__ == "__main__":
     system = sp.check_output(["nix", "eval", "--impure", "--raw", "--expr",
                               "builtins.currentSystem"], text=True)
-    launcher, fixture, opencode = build("dam", f"checks.{system}.fixture", "opencode2")
-    executable = Path(sys.argv[1]).absolute() if len(sys.argv) > 1 else launcher / "bin/dam"
+    fixture, opencode = build(f"checks.{system}.fixture", "opencode2")
+    executable = Path(sys.argv[1]).absolute() if len(sys.argv) > 1 else build("dam")[0] / "bin/dam"
     with tempfile.TemporaryDirectory(dir=Path.home(), prefix=".dam-ui-") as directory:
         dashboard(Path(directory), executable, fixture, opencode)

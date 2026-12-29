@@ -27,6 +27,8 @@ type session struct {
 	Agent     string     `json:"agent"`
 	Project   string     `json:"project"`
 	Profile   string     `json:"profile"`
+	Preset    string     `json:"preset,omitempty"`
+	Packages  []string   `json:"packages,omitempty"`
 	Private   bool       `json:"private"`
 	NoNetwork bool       `json:"noNetwork"`
 	HasGrants bool       `json:"hasGrants"`
@@ -128,7 +130,7 @@ func (p paths) sessionCommand(verb string, args []string) error {
 			return errors.New("usage: dam list [--json]")
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "INSTANCE\tPROFILE\tRUNNING\tSTATE\tNETWORK\tSTATUS\tRELEASE\tPROJECT")
+		fmt.Fprintln(w, "INSTANCE\tPROFILE\tPRESET\tRUNNING\tSTATE\tNETWORK\tSTATUS\tRELEASE\tPROJECT")
 		for _, s := range live {
 			state, net := "host", "shared"
 			if s.Private || s.Agent == "shell" {
@@ -137,7 +139,7 @@ func (p paths) sessionCommand(verb string, args []string) error {
 			if s.NoNetwork {
 				net = "off"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%q\n", s.ID, s.Profile, s.Version, state, net, s.Status, s.Release, s.Project)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%q\n", s.ID, s.Profile, s.Preset, s.Version, state, net, s.Status, s.Release, s.Project)
 		}
 		return w.Flush()
 	}
@@ -263,10 +265,16 @@ func (o options) grants() []string {
 			names = append(names, g.name)
 		}
 	}
+	for _, share := range o.resources.Shares {
+		names = append(names, share.label())
+	}
 	return names
 }
 
 func (p paths) launch(o options) error {
+	if err := o.validateAccess(); err != nil {
+		return err
+	}
 	p.profile = o.profile
 	l, err := lock(filepath.Join(p.state, "locks", o.key(), p.profile))
 	if err != nil {
@@ -307,6 +315,7 @@ func (p paths) launch(o options) error {
 	defer os.RemoveAll(dir)
 	grants := o.grants()
 	instance := session{ID: filepath.Base(dir), Agent: o.agent, Project: o.project, Profile: p.profile,
+		Preset: o.preset, Packages: o.resources.Packages,
 		Private: o.private, NoNetwork: o.noNet, Extra: o.fresh, HasGrants: len(grants) > 0, Grants: grants, Tmux: o.tmux, Mode: "agent"}
 	switch {
 	case o.server:
@@ -324,6 +333,12 @@ func (p paths) launch(o options) error {
 	}
 	var sb sandbox
 	defer sb.close()
+	// Replacing a preset must not collect a running instance's tools.
+	for i, pkg := range instance.Packages {
+		if err := addRoot(filepath.Join(dir, "tool-"+strconv.Itoa(i)), pkg); err != nil {
+			return fmt.Errorf("retain preset package: %w", err)
+		}
+	}
 	if err = p.sandbox(&sb, o, instance.ID, instance.Artifact); err != nil {
 		return err
 	}
@@ -333,7 +348,7 @@ func (p paths) launch(o options) error {
 			return err
 		}
 		defer os.RemoveAll(rpc)
-		sb.add("--bind", rpc, "/run/dauda", "--bind", rpc, codexSocketDir())
+		sb.add("--bind", rpc, rpcDir, "--bind", rpc, codexSocketDir())
 		instance.Endpoint = "unix://" + rpc + "/rpc.sock"
 		fmt.Fprintf(os.Stderr, "dam: %s, connect from another terminal\n  command codex --remote \"$(dam endpoint %s)\"\n", instance.ID, instance.ID)
 	}
@@ -375,6 +390,9 @@ func (p paths) launch(o options) error {
 	l.Close()
 	return exitCode(child.Wait())
 }
+
+// Keep the socket mount separate from any /run/dauda/shares entries.
+const rpcDir = "/run/dauda/rpc"
 
 func codexSocketDir() string {
 	return "/tmp/codex-daemon-" + strconv.Itoa(os.Getuid())

@@ -22,6 +22,7 @@ the agent. Put dam on PATH before adding the line for your shell.
 
   --shell SHELL      Alternative to the first positional argument
   --profile NAME     Select a Dauda profile
+  --preset NAME      Start fresh instances with this resource preset
   --private          Use separate project state
   --no-network       Start with an isolated network
   --undo             Emit commands to remove the aliases from this shell
@@ -46,7 +47,14 @@ func emitAliases(args []string, out io.Writer) error {
 		}
 	}
 	fs.StringVar(&shell, "shell", shell, "")
-	var profile string
+	var profile, presetName string
+	fs.Func("preset", "", func(name string) error {
+		if !profileName.MatchString(name) || presetName != "" {
+			return errors.New("expected one preset name")
+		}
+		presetName = name
+		return nil
+	})
 	fs.Func("profile", "", func(name string) error {
 		if !profileName.MatchString(name) {
 			return errors.New("invalid profile name")
@@ -85,8 +93,11 @@ func emitAliases(args []string, out io.Writer) error {
 	if profile != "" {
 		flags = append(flags, "--profile", profile)
 	}
+	if presetName != "" {
+		flags = append(flags, "--preset", presetName)
+	}
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name != "profile" && f.Name != "shell" && f.Name != "undo" && f.Value.String() == "true" {
+		if f.Name != "profile" && f.Name != "preset" && f.Name != "shell" && f.Name != "undo" && f.Value.String() == "true" {
 			flags = append(flags, "--"+f.Name)
 		}
 	})

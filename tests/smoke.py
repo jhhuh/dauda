@@ -31,6 +31,79 @@ def eventually(check, timeout=15):
     raise RuntimeError("timed out waiting for sandbox")
 
 
+def preset_checks(tmp, dam, env, project, run, listing, fixture, preset, offline):
+    home = Path(env["HOME"])
+    presets = home / ".config/dauda/presets"
+    presets.mkdir(parents=True)
+    (presets / "nix-tools.json").symlink_to(preset)
+    assert run("presets").splitlines() == ["nix-tools"]
+    assert json.loads(run("presets", "nix-tools"))["packages"] == [str(fixture)]
+    assert run("shell", "--preset", "nix-tools", project, "--", "-ec",
+               'test "$DAM_PRESET" = nix-tools; opencode2 probe') == "fixture\n<probe>\n"
+    # An unrelated, untrusted project file never supplies policy.
+    (project / "untrusted.json").write_text('{"schema":1,"grants":["gh-token"]}')
+    (presets / "linked.json").symlink_to(project / "untrusted.json")
+    for name in ["untrusted", "linked", "../untrusted"]:
+        run("shell", "--preset", name, project, "--", "-c", "exit 0", ok=False)
+
+    config = presets / "review.json"
+    (home / "input data").mkdir()
+    (home / "input data/note").write_text("hello")
+    (home / "output").mkdir()
+    (home / "redirect").symlink_to(home / "input data")
+    os.mkfifo(home / "pipe")
+    for path in ["~/redirect", "~/redirect/note", "~/pipe", "~/missing", "~/.ssh", "~/../sibling"]:
+        config.write_text(json.dumps({"schema": 1, "shares": [{"name": "bad", "path": path}]}))
+        run("shell", "--preset", "review", project, "--", "-c", "exit 0", ok=False)
+    config.write_text('{"schema":1,"grants":["nix"]}')
+    run("shell", "--preset", "review", project, "--", "-c", "exit 0", exe=offline, ok=False)
+    config.write_text(json.dumps({
+        "schema": 1, "private": True, "noNetwork": True, "env": ["SAMPLE"], "packages": [str(fixture)],
+        "shares": [{"name": "in", "path": "~/input data"},
+                   {"name": "one", "path": "~/input data/note"},
+                   {"name": "out", "path": "~/output", "writable": True}],
+    }))
+    run("shell", "--preset", "review", "--nix", project, "--", "-c", "exit 0", ok=False)
+    probe = '''
+        test "$DAM_PRESET" = review
+        test -n "$SAMPLE"
+        test -z "${GH_TOKEN-}"
+        test ! -e "$HOME/input data"
+        test "$(cat "$DAM_SHARES/in/note")" = hello
+        test "$(cat "$DAM_SHARES/one")" = hello
+        if (echo bad > "$DAM_SHARES/one") 2>/dev/null; then exit 1; fi
+        if touch "$DAM_SHARES/in/file" 2>/dev/null; then exit 1; fi
+        echo written > "$DAM_SHARES/out/result"
+        test ! -e "$HOME/.local/bin/saved"
+        touch preset-ready
+        exec sleep 90
+    '''
+    proc = sp.Popen([dam, "shell", "--preset", "review", project, "--", "-euc", probe], env=env)
+    try:
+        eventually(lambda: (project / "preset-ready").exists() and listing())
+        live, = listing()
+        sid = live["id"]
+        assert live["preset"] == "review" and live["noNetwork"] and live["private"]
+        assert live["packages"] == [str(fixture)] and "rw out" in live["grants"]
+        assert (home / "output/result").read_text() == "written\n"
+        assert (home / "input data/note").read_text() == "hello"
+        instance = home / ".local/state/dauda/instances" / sid
+        config.unlink()
+        assert (instance / "tool-0").resolve() == fixture
+        assert json.dumps(env["SAMPLE"]) not in json.dumps(live)
+        assert str(home / "input data") not in (instance / "session.json").read_text()
+        joined = run("enter", sid, "--", "-ec", 'printf %s "$SAMPLE"; opencode2 joined')
+        assert joined == env["SAMPLE"] + "fixture\n<joined>\n"
+        run("stop", sid)
+        proc.wait(timeout=10)
+        assert not instance.exists()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
+    print("Preset files, Nix tools, protected paths, share modes and live roots OK", flush=True)
+
+
 def terminal(cmd, env):
     pid, fd = pty.fork()
     if pid == 0:
@@ -101,7 +174,13 @@ def codex_rpc(dam, env, project, listing, run):
         finally:
             if proc.poll() is None:
                 proc.kill()
-    with sp.Popen([*cli, "--server", project], env=env) as proc:
+    presets = Path(env["HOME"]) / ".config/dauda/presets"
+    presets.mkdir(parents=True, exist_ok=True)
+    (presets / "rpc.json").write_text(json.dumps({
+        "schema": 1,
+        "shares": [{"name": "note", "path": str(project.parent / "sibling")}],
+    }))
+    with sp.Popen([*cli, "--server", "--preset", "rpc", project], env=env) as proc:
         try:
             info = eventually(lambda: next((s for s in listing() if s.get("endpoint")), None))
             url = run("endpoint", info["id"]).strip()
@@ -109,6 +188,8 @@ def codex_rpc(dam, env, project, listing, run):
             path = Path(url.removeprefix("unix://"))
             assert path.is_socket() and not path.is_symlink()
             assert not path.parent.stat().st_mode & 0o077
+            assert info["preset"] == "rpc"
+            run("enter", info["id"], "--", "-ec", 'test -f "$DAM_SHARES/note"')
             with unix_connect(path=str(path), open_timeout=10) as ws:
                 ws.send(json.dumps(init))
                 assert "result" in json.loads(ws.recv(timeout=10))
@@ -256,6 +337,8 @@ def smoke(tmp):
     run("shell", home, ok=False)
     run("shell", "--", "-c", "exit 37", expect=37)
     print("sandbox boundaries and credential selection OK", flush=True)
+    preset_checks(tmp, dam, env, project, run, listing, fixture,
+                  build(f"checks.{system}.preset")[0], offline / "bin/dam")
 
     run("update", "opencode2", "--profile", "test", "--from", fixture)
     link = tmp / "root"
