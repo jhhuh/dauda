@@ -27,7 +27,8 @@ Claude project, the manager package also depended on the agent through the sandb
 wrapper. A CLI update could change the Nix store path of a long-running supervisor.
 
 Dauda starts fresh with two goals. A sandbox improvement should benefit every agent,
-and upgrading one agent should leave the sandbox, the manager, and running sessions alone.
+and upgrading one agent should require no rebuild of the sandbox or manager.
+You decide when running sessions switch versions.
 
 ## A planned workflow
 
@@ -86,9 +87,40 @@ Dauda will compare each instance’s actual Nix store path with its selected pin
 This catches rebuilds even when version numbers match. An unrelated change in
 Numtide’s repository won’t flag a running session.
 
-Watching never changes a pin or interrupts work. Renewal explicitly restarts the
-selected instance with the pinned build. Project files and persistent state
-survive, but in-memory work can be lost. Other instances keep running.
+### Automatic upgrades and idle renewal
+
+By default, `dam watch` will only notify you. An optional systemd user service
+(`dam-watch.service`) will keep watching in the background during your login
+session. You can configure two decisions independently.
+
+1. **Which packages may update?** Opt in per agent and name a dedicated
+   [Nix profile](https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-profile-upgrade.html).
+   Dauda will build and check the selected Numtide package before switching that
+   profile. If the check fails, the previous generation stays active. A manual
+   rollback puts automatic upgrades on hold until you resume them.
+2. **When may a running instance switch?** Choose a renewal policy per instance.
+   It applies whenever the selected profile changes, including after a manual update.
+
+| Renewal policy | What happens after a profile change |
+| --- | --- |
+| `manual` (default) | Show **Renewal available** until you run `dam renew <id>` or stop the instance. |
+| `idle` | Renew after a configurable idle period, optionally within a maintenance window. |
+| `immediate` | Restart as soon as the new build is active. Reserve this for explicitly disposable workers because it can interrupt a task. |
+
+For example, you could auto-upgrade OpenCode in a work profile, keep your
+interactive session on manual renewal, and let a background worker move to
+the same build after ten idle minutes.
+
+**A quiet terminal can still be busy.** For idle renewal, the agent adapter must
+confirm that work has finished, no tool or child job is running, no approval or
+input is pending, and the session can be resumed. New activity resets the idle
+timer. Dauda will briefly pause incoming tasks and recheck before restarting.
+If it cannot confirm readiness, it will leave the instance running and show
+the reason in `dam list`. Waiting longer will never force a restart.
+
+Queued renewals follow the profile’s current build. If a rollback restores the
+build already running, the queue entry clears. Renewal preserves project files
+and persistent state. Unsaved in-memory work can be lost. Other instances keep running.
 
 ## Roadmap
 
@@ -101,8 +133,9 @@ survive, but in-memory work can be lost. Other instances keep running.
 3. **Manage instances.** Separate persistent project state from live process state.
    Give each instance an ID and support listing, entering, and stopping it through
    `dam`. Add `dam doctor` to check an agent’s setup after upgrades.
-4. **Watch releases and renew instances.** Add live notifications, per-instance
-   renewal flags, and explicit renewal. Test packaging delays, failed checks,
-   rollbacks, and two instances of the same agent running different builds.
+4. **Watch releases and renew instances.** Start with notifications and manual
+   renewal. Add the user service, per-profile upgrades, and idle scheduling.
+   Test packaging delays, failed upgrades, rollbacks, instances running different
+   builds, and work arriving just before a queued restart.
 5. **Extend the same interface.** Explore systemd-nspawn, QEMU, and remote sessions
    over SSH. Any future manager should use the same instance registry as the CLI.
