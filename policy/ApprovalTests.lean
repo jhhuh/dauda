@@ -9,7 +9,8 @@ run_cmd do
                 ``retry_only, ``interruption_unknown, ``at_most_once,
                 ``send_audited, ``header_fixed, ``write_failure_freezes,
                 ``frozen_no_send, ``broker_audit, ``final_stays_final,
-                ``unknown_reconciled, ``revoke_approved, ``recovery_closes_approval] do
+                ``unknown_reconciled, ``revoke_approved, ``recovery_closes_approval,
+                ``authorized_iff, ``same_grants_at_both_checks, ``retired_grant_blocks] do
     for ax in ← collectAxioms proof do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
         throwError "{proof} depends on unexpected axiom {ax}"
@@ -26,16 +27,35 @@ structure PostComment where
   deriving DecidableEq, Repr
 
 def q : Request PostComment :=
-  ⟨71, ⟨3, 7, 2, 19⟩, ⟨6, 31, 42, 9⟩, 4, 10, 20⟩
+  ⟨71, 2, ⟨3, 7, 2, 19⟩, ⟨6, 31, 42, 9⟩, 4, 10, 20⟩
 
-def amir : Reviewer := ⟨5, 301⟩
-def sara : Reviewer := ⟨8, 302⟩
+def executor : Subject := ⟨15, 91, 1, 22⟩
+def basis : Basis := ⟨1, 6, 31, 41, 51, executor⟩
+def amir : Reviewer := ⟨5, 301, basis⟩
+def sara : Reviewer := ⟨8, 302, { basis with reviewerGrant := 44 }⟩
 def posted : Outcome := ⟨true, 801⟩
+
+abbrev View := Authority PostComment
+
+def authority (time : Nat) : View where
+  issuer := 1
+  revision := 6
+  scope := q
+  asOf := time
+  executor := executor
+  active
+    | 31 => some (.holder q.subject)
+    | 41 => some (.reviewer amir.person)
+    | 51 => some (.executor executor)
+    | _ => none
+
+def replace (a : View) (id : Nat) (role : Option Role) : View :=
+  { a with active := fun key => if key = id then role else a.active key }
 
 def live (time : Nat) : Facts PostComment where
   now := time
   bound := some q
-  authorized := fun user req => user == amir.person && req.operation.repository == 31
+  authority := some (authority time)
 
 def panel (choice : Choice := .approve) (actor : Reviewer := amir)
     (seen := q) (atTime := 11) : Facts PostComment :=
@@ -43,6 +63,7 @@ def panel (choice : Choice := .approve) (actor : Reviewer := amir)
 
 def edits : List (String × Request PostComment) := [
   ("ID", { q with id := 72 }),
+  ("requester", { q with requester := 9 }),
   ("principal", { q with subject.principal := 4 }),
   ("instance birth", { q with subject.instanceBirth := 8 }),
   ("generation", { q with subject.generation := 3 }),
@@ -58,15 +79,16 @@ def edits : List (String × Request PostComment) := [
 abbrev Row := Broker PostComment
 
 def checkStep (name : String) (result : Row × Option Reviewer) (expected : Phase)
-    (send : Option Reviewer := none) : IO Row := do
+    (send : Option Reviewer := none) (header := q) : IO Row := do
   let (b, sent) := result
-  if stage b.entries ≠ expected ∨ sent ≠ send ∨ b.request ≠ q then
+  if stage b.entries ≠ expected ∨ sent ≠ send ∨ b.request ≠ header then
     throw <| IO.userError s!"{name} failed. Phase {repr (stage b.entries)}, send {repr sent}"
   return b
 
 def summary (e : Entry) : String :=
   match e.event with
-  | .changed (.approved r) => s!"Person {r.person} approved once, evidence {r.evidenceRef}"
+  | .changed (.approved r) =>
+    s!"Person {r.person} approved once, grant {r.basis.reviewerGrant}, evidence {r.evidenceRef}"
   | .changed (.intent r) => s!"Recorded intent and consumed person {r.person}'s approval"
   | .changed .unknown => "Response unavailable, outcome unknown"
   | .unchanged .duplicate => "Duplicate request, returned status without resending"
@@ -74,6 +96,63 @@ def summary (e : Entry) : String :=
     let status := if result.succeeded then "success" else "failure"
     s!"Confirmed {status} with provider evidence {result.evidenceRef}"
   | _ => toString (repr e.event)
+
+/-- The authority service can retire and reissue between two broker calls.
+    First hold the revision fixed to test grant identity independently. -/
+def reissued (a : View) : View :=
+  replace (replace a 41 none) 42 (some (.reviewer amir.person))
+
+def invalidViews : List (String × (View → View)) := [
+  ("issuer", fun a => { a with issuer := 2 }),
+  ("authority revision", fun a => { a with revision := 7 }),
+  ("scope", fun a => { a with scope.operation.issue := 43 }),
+  ("old snapshot", fun a => { a with asOf := 10 }),
+  ("holder retired", fun a => replace a 31 none),
+  ("executor retired", fun a => replace a 51 none),
+  ("reissued to same reviewer", reissued),
+  ("different reviewer", fun a => replace a 41 (some (.reviewer sara.person))),
+  ("witness", fun a => replace a 41 (some (.witness amir.person))),
+  ("manager", fun a => replace a 41 (some (.manager amir.person))),
+  ("holder restart", fun a => replace a 31 (some (.holder { q.subject with instanceBirth := 8 }))),
+  ("executor restart", fun a =>
+    let next := { a.executor with instanceBirth := 92 }
+    replace { a with executor := next } 51 (some (.executor next)))]
+
+def authorityCases (start approved : Row) : IO Unit := do
+  for (field, change) in invalidViews do
+    let reviewFacts := { panel .approve with authority := some (change (authority 11)) }
+    let dispatchFacts := { live 13 with authority := some (change (authority 13)) }
+    let _ ← checkStep s!"changed {field} at review" (start.apply reviewFacts .review true) .pending
+    let _ ← checkStep s!"changed {field} at dispatch"
+      (approved.apply dispatchFacts .dispatch true) (.closed .roleLost)
+  let _ ← checkStep "authority unavailable"
+    (approved.apply { live 13 with authority := none } .dispatch true) (.closed .roleLost)
+  -- Changing an unrelated grant does not affect any recorded dependency.
+  let extra := replace (authority 13) 88 (some (.witness sara.person))
+  let issued ← checkStep "unrelated grant"
+    (approved.apply { live 13 with authority := some extra } .dispatch true) (.intent amir) (some amir)
+  let late := { live 14 with authority := some (reissued (authority 14)) }
+  let done ← checkStep "retirement after intent"
+    (issued.apply late (.observe q posted) true) (.finished posted)
+  if done.entries.take issued.entries.length ≠ issued.entries then
+    throw <| IO.userError "retirement rewrote history"
+
+  let next := { q with id := 72, openedAt := 14 }
+  let reviewer := { amir with evidenceRef := 303, basis.reviewerGrant := 42, basis.revision := 8 }
+  let replacement := fun t => { reissued (authority t) with revision := 8, scope := next }
+  let fresh : Facts PostComment :=
+    { now := 15
+      bound := some next
+      authority := some (replacement 15)
+      panel := some ⟨reviewer, next, .approve, 15⟩ }
+  let now := { fresh with now := 16, authority := some (replacement 16), panel := none }
+  let some row := openRequest next true | throw <| IO.userError "missing new header"
+  let _ ← checkStep "grant alone" (row.apply now .dispatch true) .pending none next
+  let valid ← checkStep "new review" (row.apply fresh .review true) (.approved reviewer) none next
+  let _ ← checkStep "new dispatch" (valid.apply now .dispatch true)
+    (.intent reviewer) (some reviewer) next
+  IO.println s!"Checked {invalidViews.length} authority changes at review and dispatch."
+  IO.println "Grant 42 cannot revive the approval under grant 41. Fresh review succeeded."
 
 def exercise : IO Unit := do
   if (openRequest q false).isSome then throw <| IO.userError "unrecorded request"
@@ -86,9 +165,11 @@ def exercise : IO Unit := do
   let denied ← checkStep "deny" (pending.apply (panel .deny) .review true) (.denied amir)
   let _ ← checkStep "later approval" (denied.apply (panel .approve) .review true) (.denied amir)
   let approved ← checkStep "approve" (start.apply (panel .approve) .review true) (.approved amir)
+  authorityCases start approved
   let _ ← checkStep "review without authority"
     (approved.apply (panel .revoke sara) .review true) (.approved amir)
-  let other := { panel .revoke sara with authorized := fun _ _ => true }
+  let other := { panel .revoke sara with
+    authority := some (replace (authority 11) 44 (some (.reviewer sara.person))) }
   let _ ← checkStep "different authorized reviewer"
     (approved.apply other .review true) (.revoked sara)
   for (field, edited) in edits do
@@ -110,7 +191,7 @@ def exercise : IO Unit := do
   let _ ← checkStep "expired" (approved.apply (live 20) .dispatch true) (.closed .expired)
   let _ ← checkStep "instance gone"
     (approved.apply { live 12 with bound := none } .dispatch true) (.closed .invalidated)
-  let lost := { live 12 with authorized := fun _ _ => false }
+  let lost := { live 12 with authority := some (replace (authority 12) 41 none) }
   let _ ← checkStep "role removed" (approved.apply lost .dispatch true) (.closed .roleLost)
   for (label, failure) in [
       ("write failed", approved.apply (live 12) .dispatch false),

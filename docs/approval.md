@@ -34,8 +34,45 @@ the meaning of the operation, the full review display, its immutable
 identity and how to execute it. For example, a model call needs a provider,
 account, model, input identity, data destination and usage bound. An
 unrecognized operation cannot be approved through a generic URL prompt.
-The fixed part is the approval and audit protocol. There is no permanent
-per-service checklist of granted credentials.
+The fixed part is the approval and audit protocol. A preset can describe
+what to request. It cannot issue a grant or supply the human decision.
+
+## Granting authority and approving an action
+
+The authority provider decides who may hold, approve or execute an
+operation. A person with a separate management right can issue and retire
+grants there. The provider records the manager, scope, affected identity,
+grant ID, validity and order of those decisions. Dauda consumes a current
+view of those grants. It has no grant administration commands.
+
+| Decision | Effect |
+| --- | --- |
+| Issue a grant | Make someone eligible for a role within its scope. Each operation still needs human approval. |
+| Approve once | Permit at most one dispatch for the exact reviewed request. |
+| Withdraw approval | Close this request before dispatch. Other requests and the reviewer's grants remain unchanged. |
+| Retire a grant | Permanently invalidate its ID for future use, including undispatched approvals relying on it. |
+
+For example, a person approves request 71 under grant 41. The manager
+retires 41 and gives that same person grant 42 with identical scope.
+The old approval cannot authorize dispatch, even if the broker did not
+observe the interval between grants. A fresh request and decision may
+use grant 42. If the original intent committed first, the retirement
+does not undo it or rewrite the audit.
+
+The request records who asked and the exact sandbox instance that would
+exercise the right. The human decision and dispatch intent record the
+issuer, applicable authority revision, the three grant IDs for the holder,
+reviewer and executor, and the executor's process identity. A restarted
+process has a new identity even if its executable and PID match. A witness
+may attest to an event. Neither witnessing nor managing grants gives a
+person the right to approve that event.
+
+The broker must check that same set of grants at review and again in
+the serialized decision that commits the intent. The provider orders
+retirements against this commit. A cached role check or matching timestamp
+alone cannot establish that ordering. An unavailable provider blocks
+dispatch. An unrelated grant change that leaves the applicable revision
+and all dependencies intact does not invalidate the review.
 
 ## Who may decide
 
@@ -43,7 +80,7 @@ per-service checklist of granted credentials.
    channel bound to that instance. It checks hard limits before offering
    a request. An offline sandbox cannot acquire internet access by asking
    for a network operation.
-2. The broker records a unique request ID, principal, instance birth and
+2. The broker records a unique request ID, requester, holder, instance birth and
    generation, build, operation, policy revision, opening time and deadline.
    The adapter binds all material parameters, including the exact account
    and resource. Keep any sensitive body outside the audit in protected
@@ -55,11 +92,10 @@ per-service checklist of granted credentials.
    uncached confirmation bound to this request and decision. A submitted
    user name, possession of a request ID or access to the agent's terminal
    is insufficient. If nobody responds, the request expires.
-4. The person approves once or denies. An authorized person can revoke
-   before dispatch. The broker rechecks the live binding, time window,
-   policy and the approver's authority immediately before committing the
-   intent. A changed account, build, instance generation or policy revision
-   prevents use of the old approval.
+4. The person approves once or denies. An authorized person can withdraw
+   the approval before dispatch. The broker rechecks the live binding, time
+   window, policy and grants. A changed account, build, instance generation
+   or policy revision prevents use of the old approval.
 
 Only the trusted broker should hold the service credential. Isolate it
 under a separate OS identity and keep its approval channel inaccessible
@@ -79,7 +115,7 @@ writer must reload before evaluating the operation again.
 | Recorded event | Meaning for the broker |
 | --- | --- |
 | Request opened | A durable request exists. No permission yet. |
-| Human decision | Record the person, confirmation evidence reference, time and choice. Keep denials and rejected attempts. |
+| Human decision | Record the person, grant references, confirmation evidence reference, time and choice. Keep denials and rejected attempts. |
 | Intent committed | Atomically consume the approval and record the intent. Only this successful append may authorize a single outbound attempt. |
 | Outcome confirmed | Keep the success or definitive failure and an evidence reference bound to this request. |
 | Outcome unknown | The request may have reached the provider. Reconcile against independent evidence. Never automatically resend. |
@@ -112,21 +148,30 @@ nix develop .#policy -c bash policy/check-approval
 nix develop -c nix flake check
 ```
 
-The example uses only synthetic inputs. It changes each of 12 fields
-independently, checks unauthorized and stale reviews, simulates a failed
-revocation write and follows a lost response through reconciliation.
+The example uses only synthetic inputs. It varies 13 request fields and
+12 aspects of authority independently. It checks grant replacement,
+simulates a failed withdrawal write and follows a lost response through
+reconciliation.
 
 | Lean result | Property |
 | --- | --- |
 | `approved_iff` | Only a matching, fresh, authorized panel decision can approve a pending request. |
+| `same_grants_at_both_checks` | The same holder, reviewer and executor grants for the exact request support approval and dispatch. |
+| `retired_grant_blocks` | Removing any required grant ID blocks the old approval, even if other IDs remain active. |
 | `broker_audit` | Every dispatch has an earlier recorded approval, a current binding and role check, and a newly appended intent. |
 | `at_most_once` | A serialized history contains at most one intent. |
 | `retry_only`, `final_stays_final` | Retries have no effect on permissions. Denial, revocation, closure and confirmed outcomes are final. |
 | `write_failure_freezes`, `frozen_no_send` | A failed append freezes dispatch. |
 | `interruption_unknown`, `unknown_reconciled` | An unresolved attempt becomes unknown on interruption. Only a matching verified observation can complete it. |
 
-The proofs assume a trusted broker, a unique immutable header per request ID,
-an accurate clock and live identity, authentic reviewer and provider evidence,
-faithful action identities, and serialized durable storage. They do not verify
-an operating system login, a database, network delivery or secrecy of an
-adapter's chosen representation. Those need independent implementation tests.
+The model takes the authority provider's snapshot as trusted input.
+The provider must never reuse grant IDs within an issuer. It must return
+only active grants scoped to the request and serialize changes with
+dispatch. Grant administration and its audit belong to that provider.
+
+The proofs also assume a trusted broker, a unique immutable header per
+request ID, an accurate clock and live identity, authentic reviewer and
+provider evidence, faithful action identities and serialized durable
+storage. They do not verify an operating system login, a database, network
+delivery or secrecy of an adapter's chosen representation. Those need
+independent implementation tests.

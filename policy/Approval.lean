@@ -23,6 +23,7 @@ structure Subject where
 
 structure Request (Op : Type) where
   id : Nat
+  requester : Nat
   subject : Subject
   operation : Op
   policyRevision : Nat
@@ -30,13 +31,48 @@ structure Request (Op : Type) where
   expiresAt : Nat
   deriving DecidableEq, Repr
 
-/-- A public reference to independently verified human authentication.
-    This contains neither a bearer credential nor a reusable proof. -/
+/-- A grant's role is distinct from the service-specific operation.
+    Witness and management rights cannot stand in for human review. -/
+inductive Role where
+  | holder (activation : Subject)
+  | reviewer (person : Nat)
+  | executor (activation : Subject)
+  | witness (person : Nat)
+  | manager (person : Nat)
+  deriving DecidableEq, Repr
+
+/-- The exact dependencies of one decision. Grant IDs are unique within
+    the issuer and never reused. The holder activation is in the request. -/
+structure Basis where
+  issuer : Nat
+  revision : Nat
+  holderGrant : Nat
+  reviewerGrant : Nat
+  executorGrant : Nat
+  executor : Subject
+  deriving DecidableEq, Repr
+
+/-- Public references to independently verified human authentication
+    and the grants used for this decision. Neither is a bearer credential. -/
 structure Reviewer where
   person : Nat
   evidenceRef : Nat
+  basis : Basis
   deriving DecidableEq, Repr
 
+/-- A trusted provider's view for one request at one serialized check.
+    active resolves grant IDs only within this scope. It returns none for
+    absent, expired or retired IDs, including after an equivalent reissue.
+    Issuance and retirement are separate management operations upstream. -/
+structure Authority (Op : Type) where
+  issuer : Nat
+  revision : Nat
+  scope : Request Op
+  asOf : Nat
+  executor : Subject
+  active : Nat → Option Role
+
+/-- Revoke here means withdrawing a single request, never retiring a grant. -/
 inductive Choice where
   | approve | deny | revoke
   deriving DecidableEq, Repr
@@ -55,7 +91,7 @@ structure Confirmation (Op : Type) where
 structure Facts (Op : Type) where
   now : Nat
   bound : Option (Request Op)
-  authorized : Nat → Request Op → Bool
+  authority : Option (Authority Op)
   panel : Option (Confirmation Op) := none
 
 /-- A definitive, checked provider outcome. A timeout is never a failure receipt. -/
@@ -144,6 +180,19 @@ def Phase.spent : Phase → Bool
 
 variable [DecidableEq Op]
 
+/-- Require the same grants for the same roles at review and dispatch. -/
+def Authority.matches (a : Authority Op) (now : Nat) (r : Reviewer) (q : Request Op) : Bool :=
+  decide (a.issuer = r.basis.issuer ∧ a.revision = r.basis.revision ∧
+    a.scope = q ∧ a.asOf = now ∧ a.executor = r.basis.executor ∧
+    a.active r.basis.holderGrant = some (.holder q.subject) ∧
+    a.active r.basis.reviewerGrant = some (.reviewer r.person) ∧
+    a.active r.basis.executorGrant = some (.executor a.executor))
+
+def Facts.authorized (f : Facts Op) (r : Reviewer) (q : Request Op) : Bool :=
+  match f.authority with
+  | none => false
+  | some a => a.matches f.now r q
+
 def stale (q : Request Op) (f : Facts Op) : Option Stop :=
   if f.now < q.openedAt ∨ f.bound ≠ some q then some .invalidated
   else if q.expiresAt ≤ f.now then some .expired
@@ -154,7 +203,7 @@ def review (q : Request Op) (f : Facts Op) (p : Phase) : Event :=
   | none => .unchanged .noConfirmation
   | some c =>
     if c.reviewed ≠ q ∨ c.confirmedAt ≠ f.now then .unchanged .staleConfirmation
-    else if !f.authorized c.reviewer.person q then .unchanged .wrongReviewer
+    else if !f.authorized c.reviewer q then .unchanged .wrongReviewer
     else match p, c.choice with
       | .pending, .approve => .changed (.approved c.reviewer)
       | .pending, .deny => .changed (.denied c.reviewer)
@@ -168,7 +217,7 @@ def whileOpen (q : Request Op) (f : Facts Op) (p : Phase) (next : Event) : Event
   match p with
   | .pending => checked
   | .approved r =>
-    if f.authorized r.person q then checked else .changed (.closed .roleLost)
+    if f.authorized r q then checked else .changed (.closed .roleLost)
   | _ => .unchanged .wrongPhase
 
 def decide (q : Request Op) (f : Facts Op) (p : Phase) : Command Op → Event
@@ -216,12 +265,12 @@ theorem fresh_iff : stale q f = none ↔ current q f := by
 
 theorem approved_iff : decide q f p cmd = .changed (.approved r) ↔
     cmd = .review ∧ p = .pending ∧ current q f ∧
-    f.panel = some ⟨r, q, .approve, f.now⟩ ∧ f.authorized r.person q = true := by
+    f.panel = some ⟨r, q, .approve, f.now⟩ ∧ f.authorized r q = true := by
   cases cmd <;> cases p <;> simp [decide, whileOpen, review, ← fresh_iff] <;>
     grind [cases Confirmation]
 
 theorem intent_iff : decide q f p cmd = .changed (.intent r) ↔
-    cmd = .dispatch ∧ p = .approved r ∧ current q f ∧ f.authorized r.person q = true := by
+    cmd = .dispatch ∧ p = .approved r ∧ current q f ∧ f.authorized r q = true := by
   cases cmd <;> cases p <;> simp [decide, whileOpen, review, ← fresh_iff] <;> grind
 
 theorem send_event {e : Event} : e.send = some r ↔ e = .changed (.intent r) := by
@@ -232,7 +281,7 @@ theorem send_event {e : Event} : e.send = some r ↔ e = .changed (.intent r) :=
 /-- No append, no dispatch. No vote or old receipt can substitute for dispatch. -/
 theorem send_iff : (step q log f cmd saved).send = some r ↔
     saved = true ∧ cmd = .dispatch ∧ stage log = .approved r ∧ current q f ∧
-    f.authorized r.person q = true := by
+    f.authorized r q = true := by
   cases saved <;> simp [step, send_event, intent_iff]
 
 theorem failed_append (q : Request Op) (log : List Entry) (f : Facts Op) (cmd : Command Op) :
@@ -287,7 +336,7 @@ theorem at_most_once (h : History q log) : intents log ≤ 1 := by
 def recordedApproval (q : Request Op) (log : List Entry) (r : Reviewer) : Prop :=
   ∃ seen : Facts Op, current q seen ∧
     seen.panel = some ⟨r, q, .approve, seen.now⟩ ∧
-    seen.authorized r.person q = true ∧
+    seen.authorized r q = true ∧
     ⟨seen.now, .review (some (r, .approve)), .changed (.approved r)⟩ ∈ log
 
 theorem approved_history (h : History q log) (hp : stage log = .approved r) :
@@ -357,7 +406,7 @@ theorem frozen_no_send (b : Broker Op) (h : b.frozen = true) :
 
 theorem broker_audit (b : Broker Op) (sent : (b.apply f cmd saved).2 = some r) :
     b.frozen = false ∧ saved = true ∧ cmd = .dispatch ∧
-    current b.request f ∧ f.authorized r.person b.request = true ∧
+    current b.request f ∧ f.authorized r b.request = true ∧
     recordedApproval b.request b.entries r ∧ intents b.entries = 0 ∧
     (b.apply f cmd saved).1.entries =
       b.entries ++ [⟨f.now, .dispatch, .changed (.intent r)⟩] := by
@@ -394,9 +443,9 @@ theorem unknown_reconciled (h : stage log = .unknown) (out : Outcome) :
 /-- Revocation by a current human reviewer consumes no credential.
     Once committed, final_stays_final prevents any later dispatch. -/
 theorem revoke_approved {person : Reviewer} (hp : stage log = .approved r)
-    (hc : current q f) (ha : f.authorized r.person q = true)
+    (hc : current q f) (ha : f.authorized r q = true)
     (hd : f.panel = some ⟨person, q, .revoke, f.now⟩)
-    (hv : f.authorized person.person q = true) :
+    (hv : f.authorized person q = true) :
     stage (step q log f .review true).log = .revoked person ∧
     (step q log f .review true).send = none := by
   simp [step, decide, hp, whileOpen, ha, fresh_iff.mpr hc, hd, review, hv, Event.next, Event.send]
@@ -405,5 +454,44 @@ theorem recovery_closes_approval (h : stage log = .approved r) :
     stage (step q log f .interrupted true).log = .closed .interrupted ∧
     (step q log f .interrupted true).send = none := by
   simp [step, h, decide, Event.next, Event.send]
+
+/-- The authority provider must attest to every named role on this operation.
+    In particular, an equivalent right under another ID does not satisfy it. -/
+def liveGrants (f : Facts Op) (r : Reviewer) (q : Request Op) : Prop :=
+  ∃ a, f.authority = some a ∧ a.issuer = r.basis.issuer ∧
+    a.revision = r.basis.revision ∧ a.scope = q ∧ a.asOf = f.now ∧
+    a.executor = r.basis.executor ∧
+    a.active r.basis.holderGrant = some (.holder q.subject) ∧
+    a.active r.basis.reviewerGrant = some (.reviewer r.person) ∧
+    a.active r.basis.executorGrant = some (.executor r.basis.executor)
+
+theorem authorized_iff : f.authorized r q = true ↔ liveGrants f r q := by
+  cases h : f.authority <;>
+    simp [Facts.authorized, h, Authority.matches, liveGrants] <;> grind
+
+theorem same_grants_at_both_checks (b : Broker Op) (sent : (b.apply f cmd saved).2 = some r) :
+    liveGrants f r b.request ∧ ∃ earlier : Facts Op,
+      earlier.panel = some ⟨r, b.request, .approve, earlier.now⟩ ∧
+      liveGrants earlier r b.request ∧
+      ⟨earlier.now, .review (some (r, .approve)), .changed (.approved r)⟩ ∈ b.entries := by
+  obtain ⟨_, _, _, _, now, ⟨earlier, _, panel, before, mem⟩, _⟩ := broker_audit b sent
+  exact ⟨authorized_iff.mp now, earlier, panel, authorized_iff.mp before, mem⟩
+
+/-- No intervening poll is necessary. Even if the same person already
+    holds replacement grants, retirement of a dependency blocks the send. -/
+theorem retired_grant_blocks (b : Broker Op) (hp : stage b.entries = .approved r)
+    {a : Authority Op} (snapshot : f.authority = some a)
+    (retired : a.active r.basis.holderGrant = none ∨
+               a.active r.basis.reviewerGrant = none ∨
+               a.active r.basis.executorGrant = none) :
+    (b.apply f .dispatch saved).2 = none := by
+  cases sent : (b.apply f .dispatch saved).2 with
+  | none => rfl
+  | some signer =>
+    have s : (step b.request b.entries f .dispatch
+        (b.canAppend f .dispatch && saved)).send = some signer := sent
+    obtain ⟨_, _, hstage, _, _⟩ := send_iff.mp s
+    obtain ⟨⟨_, _, _, _, _, _, _, _, _⟩, _⟩ := same_grants_at_both_checks b sent
+    grind
 
 end Dauda.Approval
