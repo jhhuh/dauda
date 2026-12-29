@@ -103,7 +103,8 @@ fields as JSON. It supplies `schema` and `packages`. Lists default to
 empty. All extra grants are opt-in. Command-line grants add to the preset.
 `--private` and `--no-network` always apply. Contradictions such as
 `--host-state` with a private preset, or `--nix` with an offline preset,
-fail before launch.
+fail before launch. The [launch policy](policy.md) describes how Dauda
+checks these rules.
 
 The executable search order is the selected agent's `bin`, preset packages
 in list order, [the launcher tools](../nix/packages.nix), then the sandbox's

@@ -375,7 +375,8 @@ func (d *dashboard) previewPreset() {
 }
 
 func (d *dashboard) openLaunch(bare bool) {
-	o := options{agent: "shell", project: d.project, fresh: true, shell: bare, noNet: offline == "true"}
+	o := options{agent: "shell", project: d.project, fresh: true, shell: bare}
+	o.noNet = offline == "true"
 	if d.onPins {
 		pin := d.pins[d.selPin]
 		o.profile = pin.profile

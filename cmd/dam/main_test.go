@@ -99,7 +99,9 @@ func TestNoImplicitHostVars(t *testing.T) {
 	if len(s.env) != 0 || len(s.flags) != 0 {
 		t.Fatal("host grants leaked")
 	}
-	if err := p.grants(&s, options{gh: true}); err != nil {
+	var withGitHub options
+	withGitHub.gh = true
+	if err := p.grants(&s, withGitHub); err != nil {
 		t.Fatal(err)
 	}
 	if s.env["GH_TOKEN"] != "dummy" || s.env["GITHUB_TOKEN"] != "dummy2" || len(s.env) != 2 {

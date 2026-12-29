@@ -213,32 +213,12 @@ func (p paths) applyPreset(o *options, name string) error {
 	// different preset is installed while the review screen is open.
 	next := *o
 	next.preset, next.resources, next.fresh = name, r, true
-	next.private = next.private || r.Private
-	next.noNet = next.noNet || r.NoNetwork || offline == "true"
 	next.env = slices.Concat(next.env, r.Env)
-	for _, key := range r.Grants {
-		switch key {
-		case "git":
-			next.git = true
-		case "gh-config":
-			next.ghConfig = true
-		case "gh-token":
-			next.gh = true
-		case "ssh-agent":
-			next.ssh = true
-		case "nix":
-			next.nix = true
-		case "display":
-			next.display = true
-		case "audio":
-			next.audio = true
-		case "gpu":
-			next.gpu = true
-		default:
-			return fmt.Errorf("unknown preset grant %q", key)
-		}
+	request, err := r.request()
+	if err != nil {
+		return err
 	}
-	if err := next.validateAccess(); err != nil {
+	if err := next.resolveAccess(request); err != nil {
 		return err
 	}
 	for i, pkg := range r.Packages {

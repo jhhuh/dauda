@@ -395,10 +395,15 @@ nix develop -c python3 -B tests/dashboard.py
 
 The native checks build the launcher and compatibility names, check
 independence from the agent catalog and exercise the generated shell aliases
-and Nix presets.
-The dashboard test uses a disposable tmux server. The smoke test uses real user namespaces,
-disposable homes, dummy credentials, local clients and all four agent packages.
-It sends no model requests.
+and Nix presets. The [launch policy check](docs/policy.md) verifies the
+Lean 4 proofs, regenerates the Go request types and test data, and compares
+the Go planner with the specification for every combination of fixed
+permissions. Only the policy check and the `policy` development shell
+need Lean.
+
+The dashboard test uses a disposable tmux server. The smoke test uses real
+user namespaces, disposable homes, dummy credentials, local clients and all
+four agent packages. It sends no model requests.
 
 ## Background and plans
 

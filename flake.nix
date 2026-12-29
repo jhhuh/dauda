@@ -16,6 +16,12 @@
         "aarch64-linux"
       ];
       each = nixpkgs.lib.genAttrs systems;
+      policyTools =
+        pkgs: with pkgs; [
+          lean4
+          go
+          diffutils
+        ];
       packages =
         system:
         import ./nix/packages.nix {
@@ -51,6 +57,24 @@
         {
           inherit (p) dam compat no-network;
           inherit fixture preset;
+          policy =
+            let
+              src = pkgs.lib.fileset.toSource {
+                root = ./.;
+                fileset = pkgs.lib.fileset.unions [
+                  ./policy
+                  ./cmd
+                  ./go.mod
+                ];
+              };
+            in
+            pkgs.runCommand "check-dam-policy" { nativeBuildInputs = policyTools pkgs; } ''
+              export HOME="$TMPDIR" CGO_ENABLED=0 GOPROXY=off GOTOOLCHAIN=local
+              cd ${src}
+              bash policy/generate --check
+              go test -v -count=1 -run '^TestPolicy' ./cmd/dam
+              touch "$out"
+            '';
           aliases =
             pkgs.runCommand "check-dam-aliases"
               {
@@ -90,6 +114,9 @@
           pkgs = nixpkgs.legacyPackages.${system};
         in
         {
+          policy = pkgs.mkShell {
+            packages = policyTools pkgs;
+          };
           default = pkgs.mkShell {
             packages = with pkgs; [
               go

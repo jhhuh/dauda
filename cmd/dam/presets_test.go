@@ -53,7 +53,9 @@ func TestPresetLaunch(t *testing.T) {
 	if err := p.applyPreset(&options{host: true}, "work"); err == nil {
 		t.Fatal("explicit host-state overrode private preset")
 	}
-	if err := p.applyPreset(&options{ssh: true}, "work"); err == nil {
+	var withSSH options
+	withSSH.ssh = true
+	if err := p.applyPreset(&withSSH, "work"); err == nil {
 		t.Fatal("SSH overrode offline preset")
 	}
 }

@@ -64,14 +64,14 @@ default. Use --private to keep your existing agent login out of the sandbox.
 `
 
 type options struct {
-	stdio, server, audio, gpu                      bool
-	agent, project, profile                        string
-	preset                                         string
-	resources                                      preset
-	args                                           []string
-	private, host, shell, tmux, enter, stop, fresh bool
-	noNet, nix, git, gh, ghConfig, ssh, display    bool
-	env                                            []string
+	accessRequest
+	stdio, server                         bool
+	agent, project, profile               string
+	preset                                string
+	resources                             preset
+	args                                  []string
+	host, shell, tmux, enter, stop, fresh bool
+	env                                   []string
 }
 
 func parseLaunch(agent string, args []string) (options, error) {
@@ -90,10 +90,12 @@ func parseLaunch(agent string, args []string) (options, error) {
 	for name, v := range map[string]*bool{
 		"private": &o.private, "host-state": &o.host, "shell": &o.shell, "tmux": &o.tmux,
 		"enter": &o.enter, "stop": &o.stop, "new": &o.fresh, "no-network": &o.noNet,
-		"nix": &o.nix, "git": &o.git, "gh-token": &o.gh, "gh-config": &o.ghConfig,
-		"server": &o.server, "stdio": &o.stdio, "ssh-agent": &o.ssh, "display": &o.display, "audio": &o.audio, "gpu": &o.gpu,
+		"server": &o.server, "stdio": &o.stdio,
 	} {
 		fs.BoolVar(v, name, *v, "")
+	}
+	for _, g := range o.grantFlags() {
+		fs.BoolVar(g.on, g.name, false, "")
 	}
 	fs.Func("env", "", func(k string) error {
 		if k == "" || strings.ContainsAny(k, "=\x00") {
@@ -127,7 +129,6 @@ func parseLaunch(agent string, args []string) (options, error) {
 	if *showVersion {
 		o.args = append([]string{"--version"}, o.args...)
 	}
-	o.noNet = o.noNet || offline == "true"
 	if o.server || o.stdio {
 		if agent != "codex" || o.server && o.stdio || o.shell || o.tmux || o.stop || o.enter || len(o.args) != 0 {
 			return o, errors.New("--server and --stdio each require a standalone codex launch without extra arguments")
@@ -148,22 +149,8 @@ func parseLaunch(agent string, args []string) (options, error) {
 	if o.enter {
 		o.shell = true
 	}
-	return o, o.validateAccess()
-}
-
-func (o options) validateAccess() error {
-	if o.private && o.host {
-		return errors.New("choose either --private or --host-state")
-	}
-	if o.noNet && (o.nix || o.ssh || o.display || o.audio) {
-		return errors.New("--no-network cannot forward host sockets through --nix, --ssh-agent, --display or --audio")
-	}
-	for _, k := range o.env {
-		if !envName.MatchString(k) || reserved(k) {
-			return errors.New("invalid or reserved environment variable name")
-		}
-	}
-	return nil
+	err := o.resolveAccess(accessRequest{})
+	return o, err
 }
 
 type paths struct{ home, state, profile string }

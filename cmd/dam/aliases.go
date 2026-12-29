@@ -65,8 +65,12 @@ func emitAliases(args []string, out io.Writer) error {
 	undo := fs.Bool("undo", false, "")
 	// Only fixed flag names and validated identifiers enter shell source.
 	// Never interpolate an environment value, a project path or arbitrary argv.
-	for _, k := range []string{"private", "no-network", "git", "nix", "gh-token", "gh-config", "ssh-agent", "display", "audio", "gpu", "new", "tmux"} {
+	for _, k := range []string{"private", "no-network", "new", "tmux"} {
 		fs.Bool(k, false, "")
+	}
+	var grants accessRequest
+	for _, g := range grants.grantFlags() {
+		fs.BoolVar(g.on, g.name, false, "")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

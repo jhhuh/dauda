@@ -254,16 +254,13 @@ func (o options) hasGrants() bool {
 // the registry, even for display.
 func (o options) grants() []string {
 	var names []string
-	for _, g := range []struct {
-		on   bool
-		name string
-	}{
-		{o.nix, "nix"}, {o.git, "git"}, {o.gh, "gh-token"}, {o.ghConfig, "gh-config"},
-		{o.ssh, "ssh-agent"}, {o.display, "display"}, {o.audio, "audio"}, {o.gpu, "gpu"}, {len(o.env) > 0, "env"},
-	} {
-		if g.on {
+	for _, g := range o.grantFlags() {
+		if *g.on {
 			names = append(names, g.name)
 		}
+	}
+	if len(o.env) > 0 {
+		names = append(names, "env")
 	}
 	for _, share := range o.resources.Shares {
 		names = append(names, share.label())
@@ -272,7 +269,7 @@ func (o options) grants() []string {
 }
 
 func (p paths) launch(o options) error {
-	if err := o.validateAccess(); err != nil {
+	if err := o.resolveAccess(accessRequest{}); err != nil {
 		return err
 	}
 	p.profile = o.profile

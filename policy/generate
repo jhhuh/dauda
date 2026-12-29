@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run from the Dauda root using nix develop .#policy -c bash policy/generate.
+set -euo pipefail
+
+case "${1:-}" in
+  --check|--write) ;;
+  *) echo 'usage: bash policy/generate --check|--write' >&2; exit 2 ;;
+esac
+
+out=$(mktemp -d)
+trap 'rm -rf -- "$out"' EXIT
+export LEAN_PATH="$out"
+lean -DwarningAsError=true -R policy -o "$out/Access.olean" policy/Access.lean
+lean -DwarningAsError=true --run policy/Generate.lean "$out"
+gofmt -w "$out/access_generated.go"
+
+if [[ $1 == --write ]]; then
+  mkdir -p cmd/dam/testdata
+fi
+for file in access_generated.go testdata/access.txt testdata/local_grants.txt; do
+  if [[ $1 == --write ]]; then
+    cp "$out/$file" "cmd/dam/$file"
+  elif ! diff -u "cmd/dam/$file" "$out/$file"; then
+    echo "Refresh the checked-in policy with nix develop .#policy -c bash policy/generate --write" >&2
+    exit 1
+  fi
+done

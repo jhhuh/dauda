@@ -57,6 +57,30 @@ def preset_checks(tmp, dam, env, project, run, listing, fixture, preset, offline
         run("shell", "--preset", "review", project, "--", "-c", "exit 0", ok=False)
     config.write_text('{"schema":1,"grants":["nix"]}')
     run("shell", "--preset", "review", project, "--", "-c", "exit 0", exe=offline, ok=False)
+    # Exercise both sources of fixed grants in a real, private agent shell.
+    # The dummy GitHub config and the dummy token are separate permissions.
+    config.write_text('{"schema":1,"private":true,"grants":["gh-config"]}')
+    args = ["codex", "--shell", "--preset", "review", "--git"]
+    run(*args, "--host-state", project, "--", "-c", "exit 0", ok=False)
+    probe = '''
+        test ! -e "$CODEX_HOME/auth.json"
+        test -z "${OPENAI_API_KEY-}${GH_TOKEN-}${GITHUB_TOKEN-}"
+        test "$(cat "$HOME/.gitconfig")" = fake
+        test "$(cat "$HOME/.config/gh/hosts.yml")" = fake
+        readlink /proc/self/ns/net
+    '''
+    host_net = os.readlink("/proc/self/ns/net")
+    assert run(*args, "--no-network", project, "--", "-euc", probe).strip() != host_net
+    assert run(*args, "--no-network=false", project, "--", "-euc", probe, exe=offline).strip() != host_net
+    config.write_text('{"schema":1,"noNetwork":true,"grants":["gh-token"]}')
+    run("codex", "--shell", "--private", "--preset", "review", project, "--", "-euc", '''
+        test "$GH_TOKEN" = dummy
+        test "$GITHUB_TOKEN" = dummy2
+        test ! -e "$HOME/.config/gh/hosts.yml"
+        test ! -e "$CODEX_HOME/auth.json"
+        test -z "${OPENAI_API_KEY-}"
+    ''')
+    print("CLI and preset grants, private state and forced offline mode OK", flush=True)
     config.write_text(json.dumps({
         "schema": 1, "private": True, "noNetwork": True, "env": ["SAMPLE"], "packages": [str(fixture)],
         "shares": [{"name": "in", "path": "~/input data"},
