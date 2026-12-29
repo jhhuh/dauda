@@ -4,6 +4,11 @@ The [CLI](../README.md) already supports per-agent pins, release checks,
 optional profile upgrades, rollback and renewal notices. The policies below
 describe future work. Dauda currently leaves all live instances running.
 
+The core workflow stays on one Linux machine. Service integration, remote
+systems and additional sandbox backends are optional. The proposed
+[approval workflow](approval.md#on-one-machine) also supports a local
+design with no central management service.
+
 ## Watching releases and renewing sessions
 
 Four versions matter. **Official** is what the publisher released. **Numtide**

@@ -6,6 +6,22 @@
 Existing [launch grants](policy.md) such as `--gh-token` still expose the
 requested resources directly.
 
+## On one machine
+
+The proposed approval flow should work on the same Linux machine as
+`dam`. The authority provider is the part of the trusted host software
+that checks grants. It can read protected local records. The reviewer
+can confirm through a local panel outside the sandbox. Neither step
+requires a central service or a particular infrastructure provider.
+
+For example, a local broker could order grant changes and dispatch
+intents in one transaction log. It would check the current grants and
+commit the intent in the same transaction, then contact the requested
+service. If the broker or the approval record is unavailable, the
+operation stays blocked. Dauda must never fall back to passing the raw
+credential to the agent. Ordinary launches without brokered actions
+remain independent of this flow.
+
 ## What the person approves
 
 Suppose OpenCode asks to post a comment on a private issue. A trusted

@@ -5,9 +5,14 @@ Codex in a project directory with a separate home, process tree and tool PATH.
 The command is `dam` (담, a wall). The name comes from
 [다우다, a Jeju verb meaning “to build a stone wall”](https://www.yna.co.kr/view/AKR20230927160700056).
 
-Dauda is an early Linux CLI for local, interactive development. You need Nix
-with flakes, unprivileged user namespaces and a recent Linux kernel.
-The flake targets `x86_64-linux` and `aarch64-linux`.
+Dauda is a standalone CLI for everyday coding on one Linux machine.
+You can manage agent packages, start sandboxes and use the dashboard
+without deploying a management service. Package downloads, release
+checks and hosted model calls still use the network.
+
+Dauda is in early development. You need Nix with flakes, unprivileged
+user namespaces and a recent Linux kernel. The flake targets `x86_64-linux`
+and `aarch64-linux`.
 
 > **Before starting** — Dauda gives the agent write access to the project
 > **and its existing host login, settings and history**. Networking is shared.
@@ -408,7 +413,12 @@ four agent packages. It sends no model requests.
 
 ## Background and plans
 
-Dauda grew out of [claude-code-nix-sandbox](https://github.com/jhhuh/claude-code-nix-sandbox)
+Dauda is an independent offshoot of **Hopf** at **Moduli Labs**.
+The projects share ideas about isolation and authorization. You can
+build, test and run Dauda without Hopf infrastructure.
+
+Dauda's Bubblewrap implementation draws on
+[claude-code-nix-sandbox](https://github.com/jhhuh/claude-code-nix-sandbox)
 and [opencode-nix-sandbox](https://github.com/jhhuh/opencode-nix-sandbox).
 Maintaining two wrappers meant porting the same fixes between repositories.
 Bundling the running agent into a manager could also change its store path on
