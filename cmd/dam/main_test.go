@@ -38,6 +38,8 @@ func TestStandalone(t *testing.T) {
 		{"opencode", "opencode --standalone"},
 		{"opencode2 -c", "opencode2 --standalone -c"},
 		{"opencode2 run prompt", "opencode2 run --standalone prompt"},
+		{"opencode2 reload", "opencode2 reload --standalone"},
+		{"opencode2 ./project", "opencode2 --standalone ./project"},
 		{"opencode2 --server http://localhost", "opencode2 --server http://localhost"},
 		{"opencode2 --standalone", "opencode2 --standalone"},
 		{"opencode2 serve", "opencode2 serve"},
@@ -112,7 +114,7 @@ func TestNoImplicitHostVars(t *testing.T) {
 
 func TestSelection(t *testing.T) {
 	root := t.TempDir()
-	if err := writeJSON(filepath.Join(root, "selection.json"), generations{"build-1", "build-2"}); err != nil {
+	if err := writeJSON(filepath.Join(root, "selection.json"), generations{Current: "build-1", Previous: "build-2"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := readGenerations(root)

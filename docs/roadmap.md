@@ -1,23 +1,17 @@
 # Proposed features
 
-These are planned features. See the [README](../README.md) for commands you can run today.
+The [CLI](../README.md) already supports per-agent pins, release checks,
+optional profile upgrades, rollback and renewal notices. The policies below
+describe future work. Dauda currently leaves all live instances running.
 
 ## Watching releases and renewing sessions
-
-`dam watch` will run on the host and periodically check each agent’s official
-release channel and the matching package in
-[Numtide’s catalog](https://github.com/numtide/llm-agents.nix/tree/main/packages)
-for the host platform. It will notify you when a release appears and again
-when Numtide packages it, without repeating alerts on every poll. If a source
-is unreachable, the watcher will show when it last succeeded and mark the
-result as stale. `dam list` will show the latest known status for each instance
-without waiting for a network request.
 
 Four versions matter. **Official** is what the publisher released. **Numtide**
 is what the selected Nix package offers. **Pinned** is what Dauda will launch
 next. **Running** is what an instance started with.
 
 For example, here is how one OpenCode session could change over time.
+The last row uses a proposed command.
 
 | Event | Official | Numtide | Pinned | Running | Status for `demo-1` |
 | --- | --- | --- | --- | --- | --- |
@@ -27,23 +21,16 @@ For example, here is how one OpenCode session could change over time.
 | You run `dam renew demo-1` | 2.7.0 | 2.7.0 | 2.7.0 | 2.7.0 | Current |
 
 Release notices and renewal flags are independent. After an update or rollback,
-Dauda will compare each instance’s actual Nix store path with its selected pin.
+Dauda compares each instance’s actual Nix store path with its selected pin.
 This catches rebuilds even when version numbers match. An unrelated change in
-Numtide’s repository won’t flag a running session.
+Numtide’s repository won't flag a running session.
 
-### Automatic upgrades and idle renewal
+### Service integration and idle renewal
 
-By default, `dam watch` will only notify you. An optional systemd user service
-(`dam-watch.service`) will keep watching in the background during your login
-session. You can configure two decisions independently.
-
-1. **Which packages may update?** Opt in per agent and name a dedicated
-   [Nix profile](https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-profile-upgrade.html).
-   Dauda will build and check the selected Numtide package before switching that
-   profile. If the check fails, the previous generation stays active. A manual
-   rollback puts automatic upgrades on hold until you resume them.
-2. **When may a running instance switch?** Choose a renewal policy per instance.
-   It applies whenever the selected profile changes, including after a manual update.
+A future systemd user unit could keep the foreground watcher active during
+login. The package policy for each profile would remain separate from the
+renewal policy for each session. In particular, enabling automatic upgrades
+would still leave every live instance on manual renewal by default.
 
 | Renewal policy | What happens after a profile change |
 | --- | --- |

@@ -4,10 +4,12 @@ import os
 from pathlib import Path
 import pty
 import select
+import socket
 import subprocess as sp
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 
 from websockets.sync.client import unix_connect
 
@@ -63,18 +65,39 @@ def codex_rpc(dam, env, project, listing, run):
     query = {"id": 2, "method": "thread/list", "params": {"limit": 1}}
     with sp.Popen([*cli, "--stdio", project], env=env, text=True, stdin=sp.PIPE,
                   stdout=sp.PIPE) as proc:
+        # The server can emit notifications between replies. Closing stdin on
+        # the first readable byte may cancel a request that is still in flight.
+        pending = b""
+
+        def response(request_id):
+            nonlocal pending
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                if b"\n" not in pending:
+                    wait = max(0, deadline - time.monotonic())
+                    if not select.select([proc.stdout], [], [], wait)[0]:
+                        break
+                    data = os.read(proc.stdout.fileno(), 65536)
+                    if not data:
+                        raise RuntimeError(f"EOF waiting for Codex response {request_id}")
+                    pending += data
+                    continue
+                line, pending = pending.split(b"\n", 1)
+                msg = json.loads(line)
+                if msg.get("id") == request_id:
+                    assert "result" in msg, msg
+                    return msg["result"]
+            raise TimeoutError(f"missing Codex response {request_id}")
+
         try:
             proc.stdin.write(json.dumps(init) + "\n")
             proc.stdin.flush()
-            assert select.select([proc.stdout], [], [], 20)[0]
-            assert json.loads(proc.stdout.readline())["result"]["platformOs"] == "linux"
+            assert response(1)["platformOs"] == "linux"
             proc.stdin.write(json.dumps(ack) + "\n" + json.dumps(query) + "\n")
             proc.stdin.flush()
-            assert select.select([proc.stdout], [], [], 20)[0]
-            stdout, _ = proc.communicate(timeout=20)
+            assert response(2)["data"] == []
+            proc.communicate(timeout=20)
             assert proc.returncode == 0
-            responses = [json.loads(line) for line in stdout.splitlines()]
-            assert any(r.get("id") == 2 and r["result"]["data"] == [] for r in responses)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -152,6 +175,10 @@ def smoke(tmp):
         version = run(agent, "--private", "--no-network", project, "--", "--version")
         assert version.strip()
         print(agent, version.strip(), flush=True)
+        if agent in ("opencode", "opencode2") and version.startswith("opencode v2."):
+            server = json.loads(run(agent, "--private", "--no-network", project,
+                                    "--", "api", "server.info"))
+            assert server["version"] == version.strip().removeprefix("opencode v")
         assert run("--private", "--no-network", project, "--version",
                    exe=compat / "bin" / (agent + "-sandbox")) == version
 
@@ -181,8 +208,36 @@ def smoke(tmp):
     shell('test -e "$HOME/.local/bin/saved"; test ! -e "$HOME/transient"')
     assert shell('printf %s "$SAMPLE"', "--env", "SAMPLE") == env["SAMPLE"]
     shell('test "$GH_TOKEN" = dummy; test "$GITHUB_TOKEN" = dummy2', "--gh-token")
+    # Never attach the developer's actual desktop, credentials or SSH agent.
+    runtime = tmp / "runtime"
+    (runtime / "pulse").mkdir(parents=True)
+    for file in (".gitconfig", ".config/git/config", ".config/gh/hosts.yml", ".ssh/known_hosts"):
+        path = home / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fake")
+    with ExitStack() as stack:
+        for name in ("pipewire-0", "pulse/native", "wayland-2", "ssh-agent"):
+            sock = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            sock.bind(str(runtime / name))
+        env.update(XDG_RUNTIME_DIR=str(runtime), WAYLAND_DISPLAY="wayland-2",
+                   SSH_AUTH_SOCK=str(runtime / "ssh-agent"))
+        shell('test -z "${WAYLAND_DISPLAY-}${SSH_AUTH_SOCK-}"; '
+              'test ! -e "$HOME/.gitconfig"; test ! -e "$HOME/.config/gh/hosts.yml"; '
+              'test ! -e "$XDG_RUNTIME_DIR/pipewire-0"')
+        shell("""
+            test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+            test -S "$XDG_RUNTIME_DIR/pulse/native"
+            test -S "$XDG_RUNTIME_DIR/pipewire-0"
+            test -S "$SSH_AUTH_SOCK"
+            test ! -e "$HOME/.ssh/id_test"
+            for f in .gitconfig .config/git/config .config/gh/hosts.yml .ssh/known_hosts; do
+                test "$(cat "$HOME/$f")" = fake
+                if (echo changed > "$HOME/$f") 2>/dev/null; then exit 1; fi
+            done
+        """, "--display", "--audio", "--ssh-agent", "--gh-config", "--git")
     shell('test ! -e "$HOME/.codex"; test -e "$HOME/.claude/marker"; '
           'test "$ANTHROPIC_API_KEY" = fake-claude; test -z "${OPENAI_API_KEY-}"; '
+          'test "$DISABLE_UPDATES" = 1; test "$FORCE_AUTOUPDATE_PLUGINS" = 0; '
           'echo new > .new; cp .new "$HOME/copied"; mv "$HOME/copied" "$HOME/.claude.json"; '
           'touch "$HOME/.claude/added"', agent="claude")
     assert (home / ".claude/added").is_file() and (home / ".claude.json").read_text() == "{}"
@@ -193,7 +248,8 @@ def smoke(tmp):
     shell('test -e "$CODEX_HOME/auth.json"; test ! -e "$HOME/.claude"; '
           'test "$OPENAI_API_KEY" = fake-codex', agent="codex")
     for a in ("opencode", "opencode2"):
-        shell('touch "$XDG_DATA_HOME/opencode/login" "$XDG_CONFIG_HOME/opencode/config"', agent=a)
+        shell('test "$OPENCODE_DISABLE_AUTOUPDATE" = true; '
+              'touch "$XDG_DATA_HOME/opencode/login" "$XDG_CONFIG_HOME/opencode/config"', agent=a)
         assert (home / ".local/share/opencode/login").is_file()
         assert (home / ".config/opencode/config").is_file()
     run("shell", "--no-network", "--nix", project, ok=False)
@@ -230,6 +286,10 @@ def smoke(tmp):
         assert "2." in run(*opts, "--new", project, "--", "--version")
         run("rollback", "opencode2", "--profile", "test")
         assert listing()[0]["status"] == "current"
+        selection = home / ".local/state/dauda/profiles/test/opencode2/selection.json"
+        assert json.loads(selection.read_text())["Hold"]
+        run("update", "opencode2", "--profile", "test", "--from", fixture)
+        assert not json.loads(selection.read_text())["Hold"]
         run("stop", sid)
         proc.wait(timeout=5)
         assert not listing()

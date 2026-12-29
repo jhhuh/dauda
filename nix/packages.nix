@@ -123,6 +123,7 @@ let
         "-X=main.caBundle=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
         "-X=main.nsenter=${lib.getExe' pkgs.util-linux "nsenter"}"
         "-X=main.nixBin=${pkgs.nix}/bin"
+        "-X=main.nixSystem=${pkgs.stdenv.hostPlatform.system}"
         "-X=main.offline=${lib.boolToString offline}"
       ]
       ++ lib.optionals (extraTools != [ ]) [

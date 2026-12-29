@@ -124,6 +124,11 @@ func (p paths) stateMounts(s *sandbox, o options) error {
 		}
 		s.env["CLAUDE_SANDBOX"] = "1"
 		s.env["CLAUDE_SANDBOX_BACKEND"] = "bubblewrap"
+		// Numtide defaults to forced plugin refreshes even when CLI
+		// background updates are disabled. Leave shared plugins alone.
+		s.env["DISABLE_AUTOUPDATER"] = "1"
+		s.env["DISABLE_UPDATES"] = "1"
+		s.env["FORCE_AUTOUPDATE_PLUGINS"] = "0"
 	case "codex":
 		dir := os.Getenv("CODEX_HOME")
 		if dir == "" {
@@ -134,6 +139,7 @@ func (p paths) stateMounts(s *sandbox, o options) error {
 		}
 		s.env["CODEX_HOME"] = filepath.Join(home, ".codex")
 	case "opencode", "opencode2":
+		s.env["OPENCODE_DISABLE_AUTOUPDATE"] = "true"
 		for _, x := range []struct{ k, sub string }{{"CONFIG", ".config"}, {"DATA", ".local/share"}, {"STATE", ".local/state"}} {
 			if err := mount(x.sub+"/opencode", filepath.Join(p.xdg(x.k, x.sub), "opencode")); err != nil {
 				return err
@@ -416,10 +422,10 @@ func standalone(argv []string) []string {
 		switch argv[1] {
 		case "--version", "-v", "--help", "-h":
 			return argv
-		case "run", "mini", "models", "stats", "session", "auth", "api":
+		case "run", "mini", "models", "stats", "session", "auth", "api", "reload", "machine":
 			insert++
 		default:
-			if !strings.HasPrefix(argv[1], "-") {
+			if !strings.HasPrefix(argv[1], "-") && !strings.Contains(argv[1], "/") && argv[1] != "." && argv[1] != ".." {
 				return argv
 			}
 		}

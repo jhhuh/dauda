@@ -33,6 +33,8 @@ type session struct {
 	Artifact  artifact   `json:"artifact"`
 	NS        namespaces `json:"namespace"`
 	Status    string     `json:"status,omitempty"`
+	Version   string     `json:"version,omitempty"`
+	Release   string     `json:"release,omitempty"`
 }
 
 func (n namespaces) proc(name string) string { return fmt.Sprintf("/proc/%d/%s", n.PID, name) }
@@ -85,6 +87,10 @@ func (p paths) sessions() ([]session, error) {
 			selected := p
 			selected.profile = info.Profile
 			pin, e := selected.pinned(info.Agent)
+			info.Version = versionOf(info.Agent, info.Artifact.StorePath)
+			if r := p.cached(info.Agent); r != (releases{}) && e == nil {
+				info.Release = r.status(info.Agent, pin)
+			}
 			switch {
 			case e != nil:
 				info.Status = "unknown"
@@ -112,7 +118,7 @@ func (p paths) sessionCommand(verb string, args []string) error {
 			return errors.New("usage: dam list [--json]")
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "INSTANCE\tPROFILE\tSTATE\tNETWORK\tSTATUS\tPROJECT")
+		fmt.Fprintln(w, "INSTANCE\tPROFILE\tRUNNING\tSTATE\tNETWORK\tSTATUS\tRELEASE\tPROJECT")
 		for _, s := range live {
 			state, net := "host", "shared"
 			if s.Private || s.Agent == "shell" {
@@ -121,7 +127,7 @@ func (p paths) sessionCommand(verb string, args []string) error {
 			if s.NoNetwork {
 				net = "off"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%q\n", s.ID, s.Profile, state, net, s.Status, s.Project)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%q\n", s.ID, s.Profile, s.Version, state, net, s.Status, s.Release, s.Project)
 		}
 		return w.Flush()
 	}
@@ -362,7 +368,7 @@ func (p paths) doctor(args []string) error {
 		return errors.New("usage: dam doctor [--profile NAME]")
 	}
 	fmt.Println("Dauda state:", p.state)
-	for _, agent := range []string{"claude", "opencode", "opencode2", "codex"} {
+	for _, agent := range agentNames {
 		a, err := p.pinned(agent)
 		if err != nil {
 			fmt.Printf("%s: %s\n", agent, "unselected")

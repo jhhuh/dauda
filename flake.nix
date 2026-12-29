@@ -59,6 +59,7 @@
             packages = with pkgs; [
               go
               gitMinimal
+              curl
               gh
               jq
               bubblewrap

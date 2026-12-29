@@ -13,7 +13,7 @@ import (
 )
 
 // Nix supplies absolute executable paths. Do not search the host PATH.
-var bwrap, tools, caBundle, nsenter, nixBin, offline string
+var bwrap, tools, caBundle, nsenter, nixBin, nixSystem, offline string
 var nixLD, loader, ldLibraries string
 
 const usage = `Dauda — Linux sandboxes for coding agents
@@ -26,6 +26,10 @@ const usage = `Dauda — Linux sandboxes for coding agents
   dam realize AGENT [--json] [--out-link PATH]
   dam update AGENT [--rev COMMIT | --from INSTALLABLE]
   dam rollback AGENT                Switch back to the previous package
+  dam watch [AGENT] [--once] [--json] [--profile NAME] [--interval 30m]
+                                    Compare publisher, Numtide and local pins
+  dam watch AGENT --profile NAME --auto-upgrade
+                                    Update future launches, leave live sessions alone
   dam doctor                        Check Bubblewrap and show local pins
 
 Options go before the project (default "."). Use -- before agent flags.
@@ -237,6 +241,8 @@ func run(args []string) error {
 	}
 	verb, args := args[0], args[1:]
 	switch verb {
+	case "watch":
+		return p.watch(args)
 	case "realize", "update", "rollback":
 		return p.packageCommand(verb, args)
 	case "doctor":

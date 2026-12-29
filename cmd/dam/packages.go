@@ -13,15 +13,18 @@ import (
 )
 
 type agentSpec struct {
-	attr string
-	env  []string
+	attr       string
+	releaseURL string
+	env        []string
 }
 
+var agentNames = []string{"claude", "opencode", "opencode2", "codex"}
+
 var agents = map[string]agentSpec{
-	"claude":    {"claude-code", []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}},
-	"codex":     {"codex", []string{"OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"}},
-	"opencode":  {"opencode", nil},
-	"opencode2": {"opencode2", nil},
+	"claude":    {"claude-code", "https://registry.npmjs.org/@anthropic-ai/claude-code/latest", []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}},
+	"codex":     {"codex", "https://registry.npmjs.org/@openai/codex/latest", []string{"OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"}},
+	"opencode":  {"opencode", "https://api.github.com/repos/anomalyco/opencode/releases/latest", nil},
+	"opencode2": {"opencode2", "https://registry.npmjs.org/@opencode/cli/latest", nil},
 }
 
 type artifact struct {
@@ -89,7 +92,10 @@ func writeJSON(path string, value any) error {
 	return os.Rename(f.Name(), path)
 }
 
-type generations struct{ Current, Previous string }
+type generations struct {
+	Current, Previous string
+	Hold              bool
+}
 
 func (p paths) pinDir(agent string) string {
 	return filepath.Join(p.state, "profiles", p.profile, agent)
@@ -171,6 +177,10 @@ func buildAgent(dir, agent, source string, refresh bool) (string, artifact, erro
 }
 
 func (p paths) selectAgent(agent, method, source, out string) (artifact, error) {
+	return p.selectPackage(agent, method, source, out, nil)
+}
+
+func (p paths) selectPackage(agent, method, source, out string, auto *releases) (artifact, error) {
 	dir := p.pinDir(agent)
 	l, err := lock(dir)
 	if err != nil {
@@ -183,6 +193,18 @@ func (p paths) selectAgent(agent, method, source, out string) (artifact, error) 
 	}
 	read := func(name string) (artifact, error) { return readArtifact(filepath.Join(dir, name, "package"), agent) }
 	var a artifact
+	// Recheck the selection under the lock. A concurrent rollback must
+	// take precedence over a watcher that just finished fetching metadata.
+	if auto != nil {
+		if g.Current == "" || g.Hold {
+			return a, nil
+		}
+		a, err = read(g.Current)
+		if err != nil || !auto.canUpgrade(agent, a) {
+			return a, err
+		}
+		source = "github:numtide/llm-agents.nix/" + auto.Numtide.Rev + "#" + agents[agent].attr
+	}
 	switch {
 	case method == "rollback":
 		if g.Previous == "" {
@@ -193,6 +215,7 @@ func (p paths) selectAgent(agent, method, source, out string) (artifact, error) 
 			return a, err
 		}
 		g.Previous, g.Current = g.Current, g.Previous
+		g.Hold = true
 		err = writeJSON(filepath.Join(dir, "selection.json"), g)
 	case method == "update" || g.Current == "":
 		name, candidate, e := buildAgent(dir, agent, source, method == "update" && source == "")
@@ -200,11 +223,20 @@ func (p paths) selectAgent(agent, method, source, out string) (artifact, error) 
 			return a, e
 		}
 		a = candidate
+		if auto != nil && a.StorePath != auto.Numtide.Path {
+			os.RemoveAll(filepath.Join(dir, name))
+			return artifact{}, errors.New("built package differs from the checked Numtide output")
+		}
 		old, e := read(g.Current)
 		if e == nil && old == a {
 			os.RemoveAll(filepath.Join(dir, name))
+			if g.Hold {
+				g.Hold = false
+				err = writeJSON(filepath.Join(dir, "selection.json"), g)
+			}
 		} else {
 			oldPrev := g.Previous
+			g.Hold = false
 			g.Previous, g.Current = g.Current, name
 			err = writeJSON(filepath.Join(dir, "selection.json"), g)
 			if err == nil && oldPrev != "" && oldPrev != g.Previous {

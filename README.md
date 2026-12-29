@@ -47,6 +47,10 @@ dam shell --no-network
 For standard OpenCode 2 packages the interactive command uses
 [`--standalone`](https://opencode.ai/docs/cli/) so work runs under this
 sandbox's selected build. An explicit upstream `--server` selects a different server.
+Dauda sets `OPENCODE_DISABLE_AUTOUPDATE=true`. For Claude Code it sets
+[`DISABLE_UPDATES=1`, `DISABLE_AUTOUPDATER=1` and `FORCE_AUTOUPDATE_PLUGINS=0`](https://code.claude.com/docs/en/env-vars)
+to keep CLI upgrades with Dauda and avoid forcing plugin refreshes. Agent
+settings, plugins and histories in shared state remain writable.
 
 ## Independent agent profiles
 
@@ -83,6 +87,52 @@ to retain a separate GC root. Choose a new link name. The provisional JSON
 contract contains `schema` (currently 1), `storePath` (the absolute package
 output) and `executable` (relative to that output, e.g. `bin/codex`).
 The recipient owns that link and decides when to adopt the package.
+
+## Release checks
+
+```sh
+dam watch --once                       # all agents in the default profile
+dam watch opencode2 --profile trial   # keep watching in the foreground
+dam watch codex --once --json          # one JSON object per agent
+```
+
+`dam watch` compares **official**, **Numtide**, **pinned** and **running**
+versions. It prints the first result and then changes every 30 minutes.
+Use `--interval 1h` to adjust the polling period (minimum five minutes).
+No service starts on install or launch. The watcher runs on the host,
+including when watching a sandbox with `--no-network`.
+
+| Agent | Publisher channel |
+| --- | --- |
+| Claude Code | [`@anthropic-ai/claude-code` on npm](https://www.npmjs.com/package/@anthropic-ai/claude-code) |
+| OpenCode | [Latest GitHub release](https://github.com/anomalyco/opencode/releases/latest) |
+| OpenCode 2 | [`@opencode/cli` on npm](https://www.npmjs.com/package/@opencode/cli) |
+| Codex | [`@openai/codex` on npm](https://www.npmjs.com/package/@openai/codex) |
+
+Each check reads the npm `latest` tags or GitHub release and evaluates the
+current [Numtide](https://github.com/numtide/llm-agents.nix) revision for your
+platform. A failed check keeps the last successful value and marks it stale.
+`--once` exits with an error if a source or requested upgrade failed.
+`dam list` uses cached release information without making network calls. Cached
+results expire after 24 hours. The renewal flag always compares local store paths.
+
+### Optional automatic upgrades
+
+```sh
+dam update opencode2 --profile trial
+dam watch opencode2 --profile trial --auto-upgrade
+```
+
+This requires one agent and an explicit profile with an existing selection.
+Dauda builds the exact Numtide revision it checked and validates the output
+before switching the pin. It only upgrades to a higher numeric release
+at or below the publisher's version when both sources are fresh. Downgrades,
+custom output names and same-version rebuilds require a manual update.
+`dam rollback opencode2 --profile trial` pauses automatic upgrades until
+the next successful manual `dam update` for that selection.
+
+**Running processes stay on their original builds.** Start with `--new` for a
+separate session or exit cleanly and relaunch when you're ready.
 
 ## Live sessions
 
@@ -213,6 +263,6 @@ Maintaining two wrappers meant porting the same fixes between repositories.
 Bundling the running agent into a manager could also change its store path on
 an unrelated upgrade. Dauda keeps agent selection separate from the launcher.
 
-The current implementation covers the local Bubblewrap workflow.
-[Release watching and renewal](docs/roadmap.md), systemd integration, remote
-management, containers and VM backends remain future work.
+The current implementation covers the local Bubblewrap workflow and release checks.
+[Idle renewal and service integration](docs/roadmap.md), remote management,
+containers and VM backends remain future work.
