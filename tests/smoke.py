@@ -1,0 +1,246 @@
+"""Run with nix develop -c python3 tests/smoke.py on Linux with user namespaces."""
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+from websockets.sync.client import unix_connect
+
+
+def build(*attrs):
+    items = sp.check_output(
+        ["nix", "build", "--no-link", "--json", *[".#" + a for a in attrs]]
+    )
+    return [Path(item["outputs"]["out"]) for item in json.loads(items)]
+
+
+def eventually(check, timeout=15):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        found = check()
+        if found:
+            return found
+        time.sleep(0.05)
+    raise RuntimeError("timed out waiting for sandbox")
+
+
+def terminal(cmd, env):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execve(cmd[0], cmd, env)
+    out = b""
+    try:
+        while select.select([fd], [], [], 10)[0]:
+            try:
+                data = os.read(fd, 8192)
+            except OSError:
+                break
+            if not data:
+                break
+            out += data
+        else:
+            os.kill(pid, 9)
+            raise TimeoutError(out)
+    finally:
+        os.close(fd)
+        _, status = os.waitpid(pid, 0)
+    assert status == 0, out
+    return out.replace(b"\r\n", b"\n").decode()
+
+
+def codex_rpc(dam, env, project, listing, run):
+    """Use a disposable history and no external network or model calls."""
+    cli = [dam, "codex", "--private", "--no-network"]
+    init = {"id": 1, "method": "initialize", "params": {
+        "clientInfo": {"name": "dauda_test", "version": "1.0.0"},
+    }}
+    ack = {"method": "initialized"}
+    query = {"id": 2, "method": "thread/list", "params": {"limit": 1}}
+    with sp.Popen([*cli, "--stdio", project], env=env, text=True, stdin=sp.PIPE,
+                  stdout=sp.PIPE) as proc:
+        try:
+            proc.stdin.write(json.dumps(init) + "\n")
+            proc.stdin.flush()
+            assert select.select([proc.stdout], [], [], 20)[0]
+            assert json.loads(proc.stdout.readline())["result"]["platformOs"] == "linux"
+            proc.stdin.write(json.dumps(ack) + "\n" + json.dumps(query) + "\n")
+            proc.stdin.flush()
+            assert select.select([proc.stdout], [], [], 20)[0]
+            stdout, _ = proc.communicate(timeout=20)
+            assert proc.returncode == 0
+            responses = [json.loads(line) for line in stdout.splitlines()]
+            assert any(r.get("id") == 2 and r["result"]["data"] == [] for r in responses)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    with sp.Popen([*cli, "--server", project], env=env) as proc:
+        try:
+            info = eventually(lambda: next((s for s in listing() if s.get("endpoint")), None))
+            url = run("endpoint", info["id"]).strip()
+            assert url == info["endpoint"] and url.startswith("unix:///")
+            path = Path(url.removeprefix("unix://"))
+            assert path.is_socket() and not path.is_symlink()
+            assert not path.parent.stat().st_mode & 0o077
+            with unix_connect(path=str(path), open_timeout=10) as ws:
+                ws.send(json.dumps(init))
+                assert "result" in json.loads(ws.recv(timeout=10))
+                ws.send(json.dumps(ack))
+                ws.send(json.dumps(query))
+                for _ in range(20):
+                    msg = json.loads(ws.recv(timeout=10))
+                    if msg.get("id") == 2:
+                        assert msg["result"]["data"] == []
+                        break
+                else:
+                    raise RuntimeError("missing thread/list response")
+            run("stop", info["id"])
+            proc.wait(timeout=5)
+            assert not path.exists()
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+    print("Codex stdio and Unix socket OK", flush=True)
+
+
+def smoke(tmp):
+    project = tmp / "test project"
+    home = tmp / "home"
+    for d in (home, project, home / ".ssh", home / ".codex", home / ".claude"):
+        d.mkdir()
+    for f in (".ssh/id_test", ".codex/auth.json", ".claude/marker", ".claude.json", "secret"):
+        (home / f).write_text("{}")
+    (tmp / "sibling").touch()
+    (project / "out").symlink_to(tmp / "sibling")
+    env = dict(HOME=str(home), PATH="/bin", USER="test", TERM="xterm-256color",
+               SECRET="hidden", GH_TOKEN="dummy", GITHUB_TOKEN="dummy2",
+               ANTHROPIC_API_KEY="fake-claude", OPENAI_API_KEY="fake-codex",
+               SSH_AUTH_SOCK="/tmp/absent", SAMPLE="multi line\nwith spaces & $PATH")
+    system = sp.check_output(["nix", "eval", "--impure", "--raw", "--expr",
+                              "builtins.currentSystem"], text=True)
+    launcher, compat, offline, fixture = build(
+        "dam", "compat", "no-network", f"checks.{system}.fixture"
+    )
+    dam = Path(sys.argv[1]).absolute() if len(sys.argv) > 1 else launcher / "bin/dam"
+    agents = ["claude", "opencode", "opencode2", "codex"]
+    packages = dict(zip(agents, build("claude-code", *agents[1:]), strict=True))
+
+    def run(*args, exe=dam, ok=True, expect=0):
+        result = sp.run([exe, *args], env=env, text=True, capture_output=True,
+                        timeout=40, cwd=project)
+        if ok:
+            assert result.returncode == expect, (args, result)
+        else:
+            assert result.returncode != 0, args
+        return result.stdout
+
+    def listing():
+        return json.loads(run("list", "--json"))
+
+    def shell(cmd, *opts, agent="shell", exe=dam):
+        return run(agent, "--shell", *opts, project, "--", "-euc", cmd, exe=exe)
+
+    run("doctor")
+    for agent in agents:
+        store = packages[agent]
+        art = json.loads(run("update", agent, "--from", store, "--json"))
+        assert art == {"schema": 1, "storePath": str(store), "executable": "bin/" + agent}
+        version = run(agent, "--private", "--no-network", project, "--", "--version")
+        assert version.strip()
+        print(agent, version.strip(), flush=True)
+        assert run("--private", "--no-network", project, "--version",
+                   exe=compat / "bin" / (agent + "-sandbox")) == version
+
+    network = os.readlink("/proc/self/ns/net")
+    assert shell("readlink /proc/self/ns/net").strip() == network
+    assert shell("readlink /proc/self/ns/net", "--no-network").strip() != network
+    assert shell("readlink /proc/self/ns/net", exe=offline / "bin/dam").strip() != network
+    shell("""
+        test "$PWD" = "$DAM_PROJECT"
+        test ! -e ../sibling && test ! -e out
+        test ! -e "$HOME/secret"
+        test ! -e "$HOME/.ssh/id_test"
+        test ! -e "$HOME/.claude" && test ! -e "$HOME/.codex"
+        test ! -e /nix/var/nix/daemon-socket/socket
+        test ! -e /run/dbus/system_bus_socket
+        test ! -e "$XDG_RUNTIME_DIR/bus"
+        test -z "${SECRET-}${OPENAI_API_KEY-}${ANTHROPIC_API_KEY-}"
+        test -z "${GITHUB_TOKEN-}${GH_TOKEN-}${SSH_AUTH_SOCK-}"
+        test -r "$SSL_CERT_FILE"
+        test "$(awk '$5 == "/nix/store" {print substr($6,1,2)}' /proc/self/mountinfo)" = ro
+        test "$(awk '/NoNewPrivs/{print $2}' /proc/self/status)" = 1
+        touch marker "$HOME/transient" "$HOME/.local/bin/saved"
+        for t in bash sed awk find git gh ssh rg jq bwrap nix tmux; do command -v "$t"; done
+    """, "--no-network")
+    assert (project / "marker").is_file()
+    assert not (home / "transient").exists()
+    shell('test -e "$HOME/.local/bin/saved"; test ! -e "$HOME/transient"')
+    assert shell('printf %s "$SAMPLE"', "--env", "SAMPLE") == env["SAMPLE"]
+    shell('test "$GH_TOKEN" = dummy; test "$GITHUB_TOKEN" = dummy2', "--gh-token")
+    shell('test ! -e "$HOME/.codex"; test -e "$HOME/.claude/marker"; '
+          'test "$ANTHROPIC_API_KEY" = fake-claude; test -z "${OPENAI_API_KEY-}"; '
+          'echo new > .new; cp .new "$HOME/copied"; mv "$HOME/copied" "$HOME/.claude.json"; '
+          'touch "$HOME/.claude/added"', agent="claude")
+    assert (home / ".claude/added").is_file() and (home / ".claude.json").read_text() == "{}"
+    shell('test ! -e "$HOME/.claude/marker"; test ! -e "$HOME/.claude.json"; '
+          'test -z "${ANTHROPIC_API_KEY-}"; touch "$HOME/.claude/private"', "--private", agent="claude")
+    assert not (home / ".claude/private").exists()
+    shell('test -e "$HOME/.claude/private"', "--private", agent="claude")
+    shell('test -e "$CODEX_HOME/auth.json"; test ! -e "$HOME/.claude"; '
+          'test "$OPENAI_API_KEY" = fake-codex', agent="codex")
+    for a in ("opencode", "opencode2"):
+        shell('touch "$XDG_DATA_HOME/opencode/login" "$XDG_CONFIG_HOME/opencode/config"', agent=a)
+        assert (home / ".local/share/opencode/login").is_file()
+        assert (home / ".config/opencode/config").is_file()
+    run("shell", "--no-network", "--nix", project, ok=False)
+    run("shell", home, ok=False)
+    run("shell", "--", "-c", "exit 37", expect=37)
+    print("sandbox boundaries and credential selection OK", flush=True)
+
+    run("update", "opencode2", "--profile", "test", "--from", fixture)
+    link = tmp / "root"
+    old = json.loads(run("realize", "opencode2", "--profile", "test",
+                         "--json", "--out-link", link))
+    assert link.resolve() == fixture and old["storePath"] == str(fixture)
+    run("realize", "opencode2", "--profile", "test", "--out-link", link, ok=False)
+    run("update", "opencode2", "--profile", "test", "--from", packages["codex"], ok=False)
+    opts = ["opencode2", "--profile", "test", "--no-network", "--private"]
+    argv = ["a b", "a;b", "''", "", "$(touch BAD)", "--foo"]
+    expected = "fixture\n" + "".join("<" + a + ">\n" for a in argv)
+    assert run(*opts, project, "--", *argv) == expected
+    assert terminal([dam, *opts, project, "--", *argv], env) == expected
+    assert not (project / "BAD").exists()
+    assert json.loads(run("realize", "opencode2", "--json"))["storePath"] == str(packages["opencode2"])
+    proc = sp.Popen([dam, *opts, "--shell", project, "--", "-c",
+                     "touch /tmp/shared ready; exec sleep 60"], env=env)
+    try:
+        eventually(lambda: (project / "ready").exists())
+        live, = listing()
+        sid = live["id"]
+        assert live["artifact"] == old and live["status"] == "current"
+        run("enter", sid, "--", "-ec", 'test -e /tmp/shared; test "$DAM_PROFILE" = test')
+        run(*opts, "--new", "--shell", project, "--", "-c", "test ! -e /tmp/shared")
+        run("update", "opencode2", "--profile", "test", "--from", packages["opencode2"])
+        assert listing()[0]["status"] == "renewal available"
+        assert run(*opts, project, "--", *argv) == expected
+        assert "2." in run(*opts, "--new", project, "--", "--version")
+        run("rollback", "opencode2", "--profile", "test")
+        assert listing()[0]["status"] == "current"
+        run("stop", sid)
+        proc.wait(timeout=5)
+        assert not listing()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+    print("profiles, GC roots, argv, live join, update and rollback OK", flush=True)
+    codex_rpc(dam, env, project, listing, run)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=Path.home(), prefix=".dam-test-") as directory:
+        smoke(Path(directory))

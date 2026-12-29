@@ -1,0 +1,283 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+)
+
+type agentSpec struct {
+	attr string
+	env  []string
+}
+
+var agents = map[string]agentSpec{
+	"claude":    {"claude-code", []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}},
+	"codex":     {"codex", []string{"OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"}},
+	"opencode":  {"opencode", nil},
+	"opencode2": {"opencode2", nil},
+}
+
+type artifact struct {
+	Schema     int    `json:"schema"`
+	StorePath  string `json:"storePath"`
+	Executable string `json:"executable"`
+}
+
+var validStore = regexp.MustCompile("^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[a-zA-Z0-9+._?=-]+$")
+var profileName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+var validRev = regexp.MustCompile("^[0-9a-f]{40}$")
+
+func readArtifact(link, agent string) (artifact, error) {
+	path, err := os.Readlink(link)
+	if err != nil {
+		return artifact{}, err
+	}
+	if !validStore.MatchString(path) {
+		return artifact{}, fmt.Errorf("invalid Nix output %q", path)
+	}
+	a := artifact{1, path, "bin/" + agent}
+	entry := filepath.Join(path, a.Executable)
+	target, err := filepath.EvalSymlinks(entry)
+	if err != nil {
+		return artifact{}, err
+	}
+	st, err := os.Stat(target)
+	if err != nil {
+		return artifact{}, err
+	}
+	if !within("/nix/store", target) || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 {
+		return artifact{}, fmt.Errorf("expected a Nix executable at %s", entry)
+	}
+	return a, nil
+}
+
+func lock(dir string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func writeJSON(path string, value any) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".new-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err := json.NewEncoder(f).Encode(value); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+type generations struct{ Current, Previous string }
+
+func (p paths) pinDir(agent string) string {
+	return filepath.Join(p.state, "profiles", p.profile, agent)
+}
+
+func readGenerations(dir string) (generations, error) {
+	var g generations
+	b, err := os.ReadFile(filepath.Join(dir, "selection.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return g, nil
+	}
+	if err != nil {
+		return g, err
+	}
+	if err := json.Unmarshal(b, &g); err != nil {
+		return g, err
+	}
+	for _, v := range []string{g.Current, g.Previous} {
+		if v != "" && (!strings.HasPrefix(v, "build-") || filepath.Base(v) != v) {
+			return g, errors.New("invalid generation name")
+		}
+	}
+	return g, nil
+}
+
+func (p paths) pinned(agent string) (artifact, error) {
+	dir := p.pinDir(agent)
+	g, err := readGenerations(dir)
+	if err != nil {
+		return artifact{}, err
+	}
+	if g.Current == "" {
+		return artifact{}, os.ErrNotExist
+	}
+	return readArtifact(filepath.Join(dir, g.Current, "package"), agent)
+}
+
+func addRoot(path, output string) error {
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("refusing to overwrite %s", path)
+	}
+	c := exec.Command(nixBin+"/nix-store", "--add-root", path, "--realise", output)
+	c.Stderr = os.Stderr
+	return c.Run()
+}
+
+// Build into a new, permanent indirect GC root. Switch the small pointer file
+// only after validating the package. Renaming the root itself would break GC.
+func buildAgent(dir, agent, source string, refresh bool) (string, artifact, error) {
+	gen, err := os.MkdirTemp(dir, "build-")
+	if err != nil {
+		return "", artifact{}, err
+	}
+	link := filepath.Join(gen, "package")
+	if source == "" {
+		source = "github:numtide/llm-agents.nix#" + agents[agent].attr
+	}
+	fmt.Fprintf(os.Stderr, "dam: resolving %s\n", source)
+	args := []string{"--extra-experimental-features", "nix-command flakes", "build", "--no-write-lock-file", "--out-link", link}
+	if refresh {
+		args = append(args, "--refresh")
+	}
+	args = append(args, "--", source)
+	c := exec.Command(nixBin+"/nix", args...)
+	c.Stderr = os.Stderr
+	if err = c.Run(); err != nil {
+		os.RemoveAll(gen)
+		return "", artifact{}, fmt.Errorf("building %s: %w", agent, err)
+	}
+	a, err := readArtifact(link, agent)
+	if err != nil {
+		os.RemoveAll(gen)
+		return "", artifact{}, err
+	}
+	return filepath.Base(gen), a, nil
+}
+
+func (p paths) selectAgent(agent, method, source, out string) (artifact, error) {
+	dir := p.pinDir(agent)
+	l, err := lock(dir)
+	if err != nil {
+		return artifact{}, err
+	}
+	defer l.Close()
+	g, err := readGenerations(dir)
+	if err != nil {
+		return artifact{}, err
+	}
+	read := func(name string) (artifact, error) { return readArtifact(filepath.Join(dir, name, "package"), agent) }
+	var a artifact
+	switch {
+	case method == "rollback":
+		if g.Previous == "" {
+			return a, errors.New("no previous package for " + agent)
+		}
+		a, err = read(g.Previous)
+		if err != nil {
+			return a, err
+		}
+		g.Previous, g.Current = g.Current, g.Previous
+		err = writeJSON(filepath.Join(dir, "selection.json"), g)
+	case method == "update" || g.Current == "":
+		name, candidate, e := buildAgent(dir, agent, source, method == "update" && source == "")
+		if e != nil {
+			return a, e
+		}
+		a = candidate
+		old, e := read(g.Current)
+		if e == nil && old == a {
+			os.RemoveAll(filepath.Join(dir, name))
+		} else {
+			oldPrev := g.Previous
+			g.Previous, g.Current = g.Current, name
+			err = writeJSON(filepath.Join(dir, "selection.json"), g)
+			if err == nil && oldPrev != "" && oldPrev != g.Previous {
+				os.RemoveAll(filepath.Join(dir, oldPrev))
+			}
+		}
+	default:
+		a, err = read(g.Current)
+	}
+	if err != nil {
+		return artifact{}, err
+	}
+	if out != "" {
+		err = addRoot(out, a.StorePath)
+	}
+	return a, err
+}
+
+func (p paths) packageCommand(method string, args []string) error {
+	if len(args) == 0 {
+		return errors.New("expected an agent name")
+	}
+	agent := args[0]
+	spec, ok := agents[agent]
+	if !ok {
+		return fmt.Errorf("unknown agent %q", agent)
+	}
+	var source, out string
+	asJSON := false
+	for i := 1; i < len(args); i++ {
+		k := args[i]
+		switch {
+		case k == "--profile" && i+1 < len(args):
+			i++
+			p.profile = args[i]
+			if !profileName.MatchString(p.profile) {
+				return errors.New("invalid profile name")
+			}
+		case k == "--json":
+			asJSON = true
+		case k == "--out-link" && method == "realize" && i+1 < len(args):
+			i++
+			if args[i] == "" {
+				return errors.New("empty --out-link")
+			}
+			abs, err := filepath.Abs(args[i])
+			if err != nil {
+				return err
+			}
+			out = abs
+		case (k == "--rev" || k == "--from") && method == "update" && i+1 < len(args) && source == "":
+			i++
+			source = args[i]
+			if source == "" {
+				return errors.New("missing update source")
+			}
+			if k == "--rev" {
+				if !validRev.MatchString(source) {
+					return errors.New("use a full lowercase Git revision")
+				}
+				source = "github:numtide/llm-agents.nix/" + source + "#" + spec.attr
+			}
+		default:
+			return fmt.Errorf("invalid or incomplete option %q for %s", k, method)
+		}
+	}
+	a, err := p.selectAgent(agent, method, source, out)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return json.NewEncoder(os.Stdout).Encode(a)
+	}
+	fmt.Println(filepath.Join(a.StorePath, a.Executable))
+	return nil
+}
