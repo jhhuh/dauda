@@ -20,18 +20,34 @@ the agent. Put dam on PATH before adding the line for your shell.
   Fish   ~/.config/fish/config.fish dam aliases fish | source
   sh     interactive startup file   eval "$(dam aliases sh)"
 
+For trusted projects, aliases default to --workstation --shared --new.
+  --workstation      Add --git --gh-config --nix --ssh-agent --display --audio --gpu
+  --no-workstation   Start without these automatic grants
+  --shared           Use --agent-state --provider-env (also --host-state)
+  --no-shared        Use --no-agent-state --no-provider-env (also --private)
+
+--agent-state shares writable login, settings and history. --provider-env
+automatically passes the selected agent's supported provider variables.
+--no-provider-env leaves credentials stored in shared files accessible.
+
+Use --no-<grant> to omit a resource, e.g. --no-ssh-agent or --no-display.
+Missing services are skipped at launch. An explicit positive flag requires
+the service. --gh-token always needs an explicit request. GitHub config
+may itself contain tokens. Only grant Nix daemon access to trusted projects.
+
+  --explain          Show expanded flags on this host as shell comments
   --shell SHELL      Alternative to the first positional argument
   --profile NAME     Select a Dauda profile
-  --preset NAME      Start fresh instances with this resource preset
-  --private          Use separate project state
-  --no-network       Start with an isolated network
+  --preset NAME      Use a named preset in place of workstation defaults
+  --no-network       Isolate networking, omit automatic host socket grants
+  --new / --no-new   Fresh instance or ordinary primary instance rules
+  --tmux / --no-tmux Enable or disable tmux
   --undo             Emit commands to remove the aliases from this shell
 
-Also accepts --git, --nix, --gh-token, --gh-config, --ssh-agent, --display,
---audio, --gpu, --new and --tmux. Every use of the alias gets these grants.
-Examples for Bash:
+Examples for Bash
 
-  eval "$(dam aliases bash --private --profile trial opencode2)"
+  dam aliases --explain --no-audio --no-nix
+  eval "$(dam aliases bash --no-workstation --no-shared --profile trial opencode2)"
   eval "$(dam aliases bash --undo opencode2)"
   command codex --version    # run the host CLI once
 `
@@ -63,15 +79,10 @@ func emitAliases(args []string, out io.Writer) error {
 		return nil
 	})
 	undo := fs.Bool("undo", false, "")
+	explain := fs.Bool("explain", false, "")
 	// Only fixed flag names and validated identifiers enter shell source.
 	// Never interpolate an environment value, a project path or arbitrary argv.
-	for _, k := range []string{"private", "no-network", "new", "tmux"} {
-		fs.Bool(k, false, "")
-	}
-	var grants accessRequest
-	for _, g := range grants.grantFlags() {
-		fs.BoolVar(g.on, g.name, false, "")
-	}
+	resources := bindResources(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, err = io.WriteString(out, aliasesHelp)
@@ -93,6 +104,15 @@ func emitAliases(args []string, out io.Writer) error {
 			return fmt.Errorf("unknown agent %q (see dam aliases --help)", name)
 		}
 	}
+	if *explain && *undo {
+		return errors.New("choose either --explain or --undo")
+	}
+	resources.aliasDefaults(presetName)
+	o := options{preset: presetName}
+	skipped, err := resources.apply(&o, *explain)
+	if err != nil {
+		return err
+	}
 	var flags []string
 	if profile != "" {
 		flags = append(flags, "--profile", profile)
@@ -100,19 +120,52 @@ func emitAliases(args []string, out io.Writer) error {
 	if presetName != "" {
 		flags = append(flags, "--preset", presetName)
 	}
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name != "profile" && f.Name != "preset" && f.Name != "shell" && f.Name != "undo" && f.Value.String() == "true" {
-			flags = append(flags, "--"+f.Name)
+	if *explain {
+		// Do not assume a named preset's state settings before launch.
+		if o.private {
+			flags = append(flags, "--no-agent-state")
+		} else if o.host || presetName == "" {
+			flags = append(flags, "--agent-state")
 		}
-	})
-	o, err := parseLaunch(names[0], flags)
-	if err != nil {
-		return err
+		if o.providerEnv != unset || presetName == "" {
+			flags = append(flags, o.providerEnv.or(on).flag("provider-env"))
+		}
+	} else {
+		for _, name := range []string{"workstation", "shared", "agent-state", "provider-env"} {
+			if value := resources[name]; value != unset {
+				flags = append(flags, value.flag(name))
+			}
+		}
 	}
-	if o.noNet && fs.Lookup("no-network").Value.String() != "true" {
+	for _, g := range o.grantFlags() {
+		value := resources[g.name]
+		if _, member := workstationGrants[g.name]; *explain && presetName == "" && member {
+			value = off
+			if *g.on {
+				value = on
+			}
+		}
+		if value != unset {
+			flags = append(flags, value.flag(g.name))
+		}
+	}
+	if o.noNet {
 		flags = append(flags, "--no-network")
 	}
+	if o.fresh {
+		flags = append(flags, "--new")
+	}
+	if o.tmux {
+		flags = append(flags, "--tmux")
+	}
 	var script strings.Builder
+	// Explanations remain inert if accidentally sourced by a shell.
+	if len(skipped) != 0 {
+		fmt.Fprintf(&script, "# Skipped %s\n", strings.Join(skipped, ", "))
+	}
+	if *explain && presetName != "" {
+		fmt.Fprintf(&script, "# Named preset read at launch. Inspect with dam presets %s\n", presetName)
+	}
 	for _, name := range names {
 		if *undo {
 			if shell == "fish" {
@@ -123,6 +176,10 @@ func emitAliases(args []string, out io.Writer) error {
 			continue
 		}
 		cmd := strings.Join(append(append([]string{"dam", name}, flags...), "--"), " ")
+		if *explain {
+			fmt.Fprintln(&script, "#", cmd)
+			continue
+		}
 		switch shell {
 		case "fish":
 			fmt.Fprintf(&script, "alias %s '%s'\n", name, cmd)

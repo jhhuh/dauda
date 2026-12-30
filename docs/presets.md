@@ -100,9 +100,14 @@ preset per launch. Combine settings in Nix to reuse common options.
 
 The Nix helper takes `pkgs`, `extraPackages` and the same optional
 fields as JSON. It supplies `schema` and `packages`. Lists default to
-empty. All extra grants are opt-in. Command-line grants add to the preset.
-`--private` and `--no-network` always apply. Contradictions such as
-`--host-state` with a private preset, or `--nix` with an offline preset,
+empty. Selecting a named preset replaces the automatic workstation grants
+in [generated aliases](../README.md#shell-aliases). An explicit `--workstation`
+and a named preset are mutually exclusive. Positive command-line grants
+add to the preset. Remove unwanted grants in the preset itself. The CLI
+rejects attempts to remove a named preset grant with e.g. `--no-nix`.
+
+`--no-shared` and `--no-network` always apply. Contradictions such as
+`--agent-state` with a private preset, or `--nix` with an offline preset,
 fail before launch. The [launch policy](policy.md) describes how Dauda
 checks these rules.
 

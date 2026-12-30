@@ -391,6 +391,9 @@ func (d *dashboard) openLaunch(bare bool) {
 			// grants, credentials or command arguments from the previous launch.
 			o.agent, o.project = s.Agent, s.Project
 			o.noNet, o.private = o.noNet || s.NoNetwork, s.Private
+			if !s.shareProviderEnv() {
+				o.providerEnv = off
+			}
 			o.shell = s.Agent == "shell" || s.Mode == "shell"
 		}
 	}

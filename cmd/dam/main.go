@@ -39,8 +39,12 @@ const usage = `Dauda — Linux sandboxes for coding agents
 Options go before the project (default "."). Use -- before agent flags.
   --profile NAME  Select an independent set of agent pins (default "default")
   --preset NAME   Start a new instance with a named set of resources
-  --private       Use isolated, persistent project state instead of host login
-  --host-state    Share selected agent config, history and credentials (default)
+  --workstation   Add Git, gh config, Nix, SSH agent, display, audio and GPU
+  --no-workstation  No automatic host service grants (direct launch default)
+  --shared        Share agent state and provider env (default, also --host-state)
+  --no-shared     Separate persistent state and no automatic env (also --private)
+  --agent-state   Share writable agent login, settings and history
+  --provider-env  Forward the agent's supported provider variables
   --no-network    Give the sandbox a separate network namespace
   --nix           Connect the host Nix daemon (powerful, requires network mode)
   --git           Read host Git config (no SSH keys)
@@ -59,8 +63,10 @@ Options go before the project (default "."). Use -- before agent flags.
   --enter         Enter the primary instance as a shell
   --stop          Stop the primary instance
 
+Use --no-<grant> to opt out of a bundle, e.g. --no-nix or --no-provider-env.
 The project and selected agent state are writable. Networking is shared by
-default. Use --private to keep your existing agent login out of the sandbox.
+default. Generated aliases add --workstation and --new for trusted projects.
+Preview the expanded command with dam aliases --explain.
 `
 
 type options struct {
@@ -71,6 +77,7 @@ type options struct {
 	resources                             preset
 	args                                  []string
 	host, shell, tmux, enter, stop, fresh bool
+	providerEnv                           choice
 	env                                   []string
 }
 
@@ -88,15 +95,12 @@ func parseLaunch(agent string, args []string) (options, error) {
 		return nil
 	})
 	for name, v := range map[string]*bool{
-		"private": &o.private, "host-state": &o.host, "shell": &o.shell, "tmux": &o.tmux,
-		"enter": &o.enter, "stop": &o.stop, "new": &o.fresh, "no-network": &o.noNet,
+		"shell": &o.shell, "enter": &o.enter, "stop": &o.stop,
 		"server": &o.server, "stdio": &o.stdio,
 	} {
 		fs.BoolVar(v, name, *v, "")
 	}
-	for _, g := range o.grantFlags() {
-		fs.BoolVar(g.on, g.name, false, "")
-	}
+	resources := bindResources(fs)
 	fs.Func("env", "", func(k string) error {
 		if k == "" || strings.ContainsAny(k, "=\x00") {
 			return fmt.Errorf("expected an environment variable name")
@@ -116,6 +120,9 @@ func parseLaunch(agent string, args []string) (options, error) {
 	}
 	if !profileName.MatchString(o.profile) {
 		return o, errors.New("invalid profile name")
+	}
+	if _, err := resources.apply(&o, true); err != nil {
+		return o, err
 	}
 	o.project = "."
 	if fs.NArg() > 0 {
@@ -149,8 +156,7 @@ func parseLaunch(agent string, args []string) (options, error) {
 	if o.enter {
 		o.shell = true
 	}
-	err := o.resolveAccess(accessRequest{})
-	return o, err
+	return o, nil
 }
 
 type paths struct{ home, state, profile string }

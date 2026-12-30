@@ -16,8 +16,10 @@ and `aarch64-linux`.
 
 > **Before starting** — Dauda gives the agent write access to the project
 > **and its existing host login, settings and history**. Networking is shared.
-> Use `--private` for separate agent state. Use `--no-network` to isolate the
-> network namespace. Review [the boundary](#the-boundary) before sharing credentials.
+> Use `--no-shared` (also `--private`) for separate agent state. Use
+> `--no-network` to isolate the network namespace. [Generated aliases](#shell-aliases)
+> also share workstation resources by default, including the Nix daemon and
+> SSH agent when available. Review [the boundary](#the-boundary) first.
 
 ## Quick start
 
@@ -142,6 +144,49 @@ See [preset fields, examples and access rules](docs/presets.md).
 
 ## Shell aliases
 
+**For trusted projects.** Running `dam aliases bash` now emits
+`alias claude='dam claude --workstation --shared --new --'` and corresponding
+aliases for OpenCode, OpenCode 2 and Codex. An existing shell startup line
+that regenerates aliases picks up this change next time it runs.
+Use `dam aliases bash --no-workstation` to keep the previous access defaults.
+Direct launches such as `dam codex` still default to `--no-workstation --shared`.
+
+| Bundle | Equivalent individual flags | Effect |
+| --- | --- | --- |
+| `--workstation` | `--git --gh-config --nix --ssh-agent --display --audio --gpu` | Use available development and desktop resources. |
+| `--no-workstation` | `--no-git --no-gh-config --no-nix --no-ssh-agent --no-display --no-audio --no-gpu` | Start without automatic host resource grants. |
+| `--shared` | `--agent-state --provider-env` | Reuse the selected agent's writable login, history and settings, and forward supported provider variables. Also spelled `--host-state`. |
+| `--no-shared` | `--no-agent-state --no-provider-env` | Use separate persistent agent state and skip automatic provider variables. Also spelled `--private`. |
+
+Choose one setting from each pair. Individual flags override a bundle in
+either order. Opposing explicit flags such as `--nix --no-nix` are an error.
+The bundles apply identically to all four agents. The project remains
+writable. Networking stays shared unless you use `--no-network`.
+
+```bash
+dam aliases --explain                    # expanded commands on this machine
+dam aliases --explain --no-display codex # inspect an opt-out
+dam claude --workstation --no-ssh-agent .
+dam opencode2 --no-workstation --git .
+dam codex --no-shared --provider-env .   # private files, provider variables on
+```
+
+`--explain` prints shell comments so previewing a setup cannot launch an agent.
+The regular generator prints portable definitions. Each launch checks the
+current sockets and GPU. Unavailable resources are skipped. An explicit
+service flag such as `--ssh-agent` requires that service. Offline launches
+omit automatic Nix, SSH, display and audio forwarding. Explicit requests
+for these sockets conflict with offline mode.
+
+**Credentials can still be in files.** `--no-provider-env` alone keeps
+saved credentials accessible in shared state. In a generated alias,
+`--no-shared` alone keeps workstation grants, including GitHub configuration
+and SSH signing access.
+`--gh-token` is always opt-in. For fewer host resources use both
+`--no-workstation --no-shared`. See [the boundary](#the-boundary).
+
+### Install aliases in a shell
+
 To use familiar commands like `claude`, `opencode`, `opencode2` and `codex`
 inside Dauda, preview the definitions with `dam aliases bash` (or choose
 `zsh`, `fish` or `sh`). Dauda only prints shell code. Choose **one** of the
@@ -167,16 +212,18 @@ dam aliases fish | source
 ```
 
 For POSIX sh use `eval "$(dam aliases sh)"` in the interactive startup file.
-Open a new shell to load saved changes. For example, in Bash the emitted
-`alias claude='dam claude --'` makes `claude --continue` run in the current
-directory and forwards `--continue` to Claude. Use `dam claude` directly
-to choose a different project or sandbox flags.
+Open a new shell to load saved changes. `claude --continue` runs in the
+current directory and forwards `--continue` to Claude. Put opt-outs on
+`dam aliases` when generating definitions. After alias expansion, everything
+you type goes to the agent. For one launch with different access, use
+`dam claude` directly.
 
 To shadow a subset, name the agents after the options. These Bash examples
 select a separate profile, bypass an alias once, and remove the aliases.
 
 ```bash
-eval "$(dam aliases bash --profile trial --private opencode2 codex)"
+eval "$(dam aliases bash --no-nix --no-ssh-agent claude codex)"
+eval "$(dam aliases bash --no-workstation --no-shared --profile trial opencode2)"
 eval "$(dam aliases bash --preset work opencode2)"
 command codex --version
 eval "$(dam aliases bash --undo opencode2 codex)"
@@ -185,8 +232,13 @@ eval "$(dam aliases bash --undo opencode2 codex)"
 Use `--undo` with your shell's loading command to remove definitions from
 the current session. Remove the startup line as well for a permanent change.
 Aliases replace matching names in that shell. They leave your installed
-tools and Nix profiles alone. Each alias uses the same access settings on
-every invocation, so keep powerful grants such as `--nix` explicit.
+tools and Nix profiles alone.
+
+Workstation aliases also emit `--new` so repeated invocations can run side
+by side. Pass `--no-new` when generating them to use [primary instance
+rules](#live-sessions). The `--workstation` flag itself only selects
+resources. A named `--preset` replaces automatic workstation defaults and
+always starts a fresh instance. Inspect its settings with `dam presets NAME`.
 
 ## Independent agent profiles
 
@@ -336,17 +388,30 @@ credentials, are accessible to the agent.
 
 | Default writable agent state | Locations on the host |
 | --- | --- |
-| Claude Code | `~/.claude` or `CLAUDE_CONFIG_DIR`. A copy of `~/.claude.json` seeds the temporary home. Replacements stay inside. |
+| Claude Code | `~/.claude` or `CLAUDE_CONFIG_DIR`. With the default host layout a copy of `~/.claude.json` seeds the temporary home. Replacements stay inside. |
 | OpenCode and OpenCode 2 | `opencode` under the XDG config, data and state directories. Both versions can use the same database. |
 | Codex | `~/.codex` or `CODEX_HOME`, including auth, history and config |
 | Shell | No agent state unless you request an agent's `--shell` |
 
-`--private` replaces the above mounts with persistent state per project,
-agent and profile. It also skips automatic forwarding of Claude's
+`--no-agent-state` replaces these mounts with persistent state per project,
+agent, profile and preset. With the default shared bundle, provider variables
+still pass through when you disable only the agent directory. For Claude,
+private and custom directories keep
+account metadata in `$CLAUDE_CONFIG_DIR/.claude.json` alongside the other
+state. `--no-provider-env` separately skips automatic forwarding of Claude's
 `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` and
 Codex's `OPENAI_API_KEY`, `CODEX_API_KEY` and `OPENAI_BASE_URL`.
 Dauda starts with a clean environment. Use `--env NAME` for an additional
 exported variable, e.g. `--env OPENAI_API_KEY` for OpenCode.
+
+Sharing history alone cannot guarantee credential isolation. On Linux,
+[Claude's saved login](https://code.claude.com/docs/en/authentication)
+and [session transcripts](https://code.claude.com/docs/en/how-claude-code-works)
+normally live under the same `~/.claude` tree. A transcript can itself
+contain secrets from past commands or file reads. To provide context
+without sharing agent state, use `--no-shared` with a
+[read-only share](docs/presets.md#share-files-without-exposing-the-rest-of-the-home-directory)
+of a reviewed summary.
 
 | Optional access | What it grants |
 | --- | --- |

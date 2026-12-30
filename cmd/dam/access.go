@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	errStateConflict   = errors.New("choose either --private or --host-state")
+	errStateConflict   = errors.New("conflicting choices for shared and private agent state")
 	errNetworkConflict = errors.New("--no-network cannot forward host sockets through --nix, --ssh-agent, --display or --audio")
 )
 

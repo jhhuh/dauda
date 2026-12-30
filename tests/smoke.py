@@ -340,6 +340,38 @@ def smoke(tmp):
                 if (echo changed > "$HOME/$f") 2>/dev/null; then exit 1; fi
             done
         """, "--display", "--audio", "--ssh-agent", "--gh-config", "--git")
+        # All agents use the same bundle. Only use synthetic host services.
+        for agent in agents:
+            shell("""
+                test -S "$SSH_AUTH_SOCK"
+                test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+                test -S "$XDG_RUNTIME_DIR/pipewire-0"
+                test -f "$HOME/.gitconfig" && test -f "$HOME/.config/gh/hosts.yml"
+                test ! -e /nix/var/nix/daemon-socket/socket
+                test ! -e /dev/dri && test ! -e "$HOME/.ssh/id_test"
+                test -z "${GH_TOKEN-}${GITHUB_TOKEN-}${SECRET-}"
+            """, "--workstation", "--no-nix", "--no-gpu", agent=agent)
+        shell("""
+            test -f "$HOME/.gitconfig"
+            test ! -e "$HOME/.config/gh/hosts.yml"
+            test -z "${WAYLAND_DISPLAY-}${SSH_AUTH_SOCK-}"
+            test ! -e "$XDG_RUNTIME_DIR/pipewire-0" && test ! -e /dev/dri
+        """, "--no-gh-config", "--workstation", "--no-network", "--no-gpu", agent="opencode2")
+        shell("""
+            test -f "$HOME/.config/gh/hosts.yml"
+            test ! -e "$HOME/.gitconfig" && test ! -e /dev/dri
+            test -z "${SSH_AUTH_SOCK-}${WAYLAND_DISPLAY-}"
+            test ! -e "$XDG_RUNTIME_DIR/pipewire-0"
+        """, "--workstation", "--no-display", "--no-ssh-agent", "--no-nix", "--no-audio",
+              "--no-gpu", "--no-git", agent="codex")
+    env.pop("WAYLAND_DISPLAY")
+    env.pop("SSH_AUTH_SOCK")
+    env.pop("XDG_RUNTIME_DIR")
+    shell('test -z "${WAYLAND_DISPLAY-}${SSH_AUTH_SOCK-}" && test -f "$HOME/.gitconfig"',
+          "--workstation", "--no-gpu", "--no-nix", agent="claude")
+    run("claude", "--workstation", "--ssh-agent", "--no-nix", "--no-gpu", "--shell",
+        project, "--", "-c", "exit 0", ok=False)
+    print("Workstation grants, per-service opt-outs and headless startup OK", flush=True)
     shell('test ! -e "$HOME/.codex"; test -e "$HOME/.claude/marker"; '
           'test "$ANTHROPIC_API_KEY" = fake-claude; test -z "${OPENAI_API_KEY-}"; '
           'test "$DISABLE_UPDATES" = 1; test "$FORCE_AUTOUPDATE_PLUGINS" = 0; '
@@ -350,8 +382,51 @@ def smoke(tmp):
           'test -z "${ANTHROPIC_API_KEY-}"; touch "$HOME/.claude/private"', "--private", agent="claude")
     assert not (home / ".claude/private").exists()
     shell('test -e "$HOME/.claude/private"', "--private", agent="claude")
+    shell("""
+        test "$CLAUDE_CONFIG_DIR" = "$HOME/.claude"
+        echo private > "$CLAUDE_CONFIG_DIR/tmp"
+        mv "$CLAUDE_CONFIG_DIR/tmp" "$CLAUDE_CONFIG_DIR/.claude.json"
+    """, "--no-shared", agent="claude")
+    shell('test "$(cat "$CLAUDE_CONFIG_DIR/.claude.json")" = private',
+          "--private", agent="claude")
+    assert (home / ".claude.json").read_text() == "{}"
+    assert not (home / ".claude/.claude.json").exists()
+    alt = home / "alternate"
+    alt.mkdir()
+    (alt / ".claude.json").write_text("different")
+    env["CLAUDE_CONFIG_DIR"] = str(alt)
+    shell('test "$(cat "$CLAUDE_CONFIG_DIR/.claude.json")" = different; '
+          'test ! -e "$HOME/.claude.json"; test ! -e "$HOME/.claude/marker"',
+          "--shared", agent="claude")
+    env.pop("CLAUDE_CONFIG_DIR")
     shell('test -e "$CODEX_HOME/auth.json"; test ! -e "$HOME/.claude"; '
           'test "$OPENAI_API_KEY" = fake-codex', agent="codex")
+    for flags in (["--no-provider-env", "--shared"], ["--no-shared", "--agent-state"]):
+        shell('test -e "$CODEX_HOME/auth.json"; test -z "${OPENAI_API_KEY-}"',
+              *flags, agent="codex")
+    for flags in (["--no-agent-state"], ["--no-shared", "--provider-env"]):
+        shell('test ! -e "$CODEX_HOME/auth.json"; test "$OPENAI_API_KEY" = fake-codex',
+              *flags, agent="codex")
+    run("codex", "--no-shared", "--shell", project, "--", "-ec",
+        'test ! -e "$CODEX_HOME/auth.json"; test -z "${OPENAI_API_KEY-}"')
+    proc = sp.Popen([dam, "codex", "--no-provider-env", "--shell", project, "--", "-ec",
+                     "touch credentials-ready; exec sleep 60"], env=env)
+    try:
+        eventually(lambda: (project / "credentials-ready").exists() and listing())
+        instance, = listing()
+        assert not instance["private"] and not instance["providerEnv"]
+        assert "fake-codex" not in json.dumps(instance)
+        run("codex", "--shell", project, "--", "-c", "true", ok=False)
+        run("codex", "--enter", "--shared", project, "--", "-c", "true", ok=False)
+        run("codex", "--shell", "--no-provider-env", project, "--", "-ec",
+            'test -z "${OPENAI_API_KEY-}"')
+        run("stop", instance["id"])
+        proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+    print("Independent agent directory and provider environment, entry checks OK", flush=True)
     for a in ("opencode", "opencode2"):
         shell('test "$OPENCODE_DISABLE_AUTOUPDATE" = true; '
               'touch "$XDG_DATA_HOME/opencode/login" "$XDG_CONFIG_HOME/opencode/config"', agent=a)

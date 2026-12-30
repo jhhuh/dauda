@@ -476,6 +476,13 @@ func (d *dashboard) details(v *screen, full bool) {
 	v.section(s.ID+" / "+s.Profile, ago(s.Started)+" old", true)
 	v.pair("Project", shortPath(d.path(s.Project), v.w-12))
 	v.pair("Access", state+" state · network "+net+" · "+mode)
+	if len(agents[s.Agent].env) > 0 {
+		if s.shareProviderEnv() {
+			v.pair("Provider", "Automatic provider environment forwarding enabled")
+		} else {
+			v.pair("Provider", "Automatic provider environment forwarding disabled")
+		}
+	}
 	if s.Preset != "" {
 		v.pair("Preset", s.Preset)
 	}

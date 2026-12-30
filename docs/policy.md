@@ -5,6 +5,13 @@ with `"grants": ["ssh-agent"]` conflicts with `--no-network`. Dauda
 rejects that launch. A private preset with `"grants": ["git"]` is valid.
 The agent gets separate state and read-only access to the host Git config.
 
+The [resource flags](../cmd/dam/workstation.go) expand `--workstation`
+and `--shared` before the launch check. A fine-grained flag such as
+`--no-ssh-agent` overrides the bundle in either order. Opposing explicit
+choices are rejected. Optional workstation sockets are omitted when
+unavailable or offline. Explicit socket requests still pass through the
+ordinary conflict check. `dam aliases --explain` previews that expansion.
+
 [Access.lean](../policy/Access.lean) defines the decision for new
 sandboxes. The [Go planner](../cmd/dam/access.go) uses the
 [generated request types](../cmd/dam/access_generated.go). The launcher
@@ -17,8 +24,9 @@ This page covers permissions selected at launch. The separate
 [on-demand approval proposal](approval.md) models how a trusted person
 could approve one exact operation during a session.
 
-- Either input can request private agent state. An explicit `--host-state`
-  then causes rejection.
+- Either input can request private agent state. An explicit request to
+  share the agent directory then causes rejection. The CLI expresses
+  this through `--agent-state` or the `--shared` bundle.
 - Either input or the `no-network` launcher can require offline mode.
   Offline requests conflict with `nix`, `ssh-agent`, `display` and `audio`.
 - An accepted plan includes exactly the grants requested by at least one
@@ -37,7 +45,9 @@ credential forwarding. Explicit grants, environment variables and file
 shares can still expose credentials. A directory shared into an offline
 sandbox may contain host sockets. The model excludes paths, variable
 names and values, package selection, joining an existing session and
-Linux enforcement. See [the sandbox boundary](../README.md#the-boundary)
+Linux enforcement. Bundle expansion, resource availability and automatic
+provider variables are covered by Go and sandbox tests, outside the Lean
+decision function. See [the sandbox boundary](../README.md#the-boundary)
 and [resource presets](presets.md).
 
 ## How Go and Lean stay in sync

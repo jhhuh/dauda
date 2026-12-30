@@ -22,26 +22,27 @@ type namespaces struct {
 }
 
 type session struct {
-	Endpoint  string     `json:"endpoint,omitempty"`
-	ID        string     `json:"id"`
-	Agent     string     `json:"agent"`
-	Project   string     `json:"project"`
-	Profile   string     `json:"profile"`
-	Preset    string     `json:"preset,omitempty"`
-	Packages  []string   `json:"packages,omitempty"`
-	Private   bool       `json:"private"`
-	NoNetwork bool       `json:"noNetwork"`
-	HasGrants bool       `json:"hasGrants"`
-	Grants    []string   `json:"grants,omitempty"`
-	Started   time.Time  `json:"startedAt,omitzero"`
-	Mode      string     `json:"mode,omitempty"`
-	Tmux      bool       `json:"tmux,omitempty"`
-	Extra     bool       `json:"extra"`
-	Artifact  artifact   `json:"artifact"`
-	NS        namespaces `json:"namespace"`
-	Status    string     `json:"status,omitempty"`
-	Version   string     `json:"version,omitempty"`
-	Release   string     `json:"release,omitempty"`
+	Endpoint    string     `json:"endpoint,omitempty"`
+	ID          string     `json:"id"`
+	Agent       string     `json:"agent"`
+	Project     string     `json:"project"`
+	Profile     string     `json:"profile"`
+	Preset      string     `json:"preset,omitempty"`
+	Packages    []string   `json:"packages,omitempty"`
+	Private     bool       `json:"private"`
+	ProviderEnv *bool      `json:"providerEnv,omitempty"`
+	NoNetwork   bool       `json:"noNetwork"`
+	HasGrants   bool       `json:"hasGrants"`
+	Grants      []string   `json:"grants,omitempty"`
+	Started     time.Time  `json:"startedAt,omitzero"`
+	Mode        string     `json:"mode,omitempty"`
+	Tmux        bool       `json:"tmux,omitempty"`
+	Extra       bool       `json:"extra"`
+	Artifact    artifact   `json:"artifact"`
+	NS          namespaces `json:"namespace"`
+	Status      string     `json:"status,omitempty"`
+	Version     string     `json:"version,omitempty"`
+	Release     string     `json:"release,omitempty"`
 }
 
 func (n namespaces) proc(name string) string { return fmt.Sprintf("/proc/%d/%s", n.PID, name) }
@@ -187,12 +188,26 @@ func (s session) stop() error {
 	return proc.Kill()
 }
 
+func (s session) shareProviderEnv() bool {
+	if s.ProviderEnv == nil {
+		// Registrations from before the individual provider switch.
+		return !s.Private
+	}
+	return *s.ProviderEnv
+}
+
 func (s session) join(o options) error {
 	if (offline == "true" || o.noNet) && !s.NoNetwork {
 		return errors.New("cannot enter a networked sandbox with --no-network")
 	}
 	if o.private && !s.Private {
-		return errors.New("cannot enter a host-state sandbox with --private")
+		return errors.New("cannot enter a sandbox with shared agent state when private state was requested")
+	}
+	if o.host && s.Private {
+		return errors.New("cannot enter a private sandbox when shared agent state was requested")
+	}
+	if o.providerEnv != unset && o.shareProviderEnv() != s.shareProviderEnv() {
+		return errors.New("cannot change provider environment forwarding in a live sandbox")
 	}
 	// Ask nsenter to join through a pidfd. Verify both namespaces inside
 	// the new root before handing the environment and argv to the payload.
@@ -291,7 +306,8 @@ func (p paths) launch(o options) error {
 			if o.stop {
 				return s.stop()
 			}
-			if !o.enter && (o.private != s.Private || o.noNet != s.NoNetwork || o.hasGrants() || s.HasGrants) {
+			if !o.enter && (o.private != s.Private || o.shareProviderEnv() != s.shareProviderEnv() ||
+				o.noNet != s.NoNetwork || o.hasGrants() || s.HasGrants) {
 				return fmt.Errorf("%s is running, use --new to change access or --enter to join", s.ID)
 			}
 			fmt.Fprintln(os.Stderr, "dam: joining", s.ID)
@@ -311,8 +327,9 @@ func (p paths) launch(o options) error {
 	}
 	defer os.RemoveAll(dir)
 	grants := o.grants()
+	providerEnv := o.shareProviderEnv()
 	instance := session{ID: filepath.Base(dir), Agent: o.agent, Project: o.project, Profile: p.profile,
-		Preset: o.preset, Packages: o.resources.Packages,
+		Preset: o.preset, Packages: o.resources.Packages, ProviderEnv: &providerEnv,
 		Private: o.private, NoNetwork: o.noNet, Extra: o.fresh, HasGrants: len(grants) > 0, Grants: grants, Tmux: o.tmux, Mode: "agent"}
 	switch {
 	case o.server:

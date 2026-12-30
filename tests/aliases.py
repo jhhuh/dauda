@@ -37,14 +37,22 @@ printf '%s\\0' "$@"
     expected = []
     for agent in AGENTS:
         cmd.append(agent + """ --help 'words and spaces' '' '$(touch BAD)' 'a;b' -- --profile goat""")
-        expected += [agent, "--", "--help", "words and spaces", "", "$(touch BAD)", "a;b",
+        expected += [agent, "--workstation", "--shared", "--new", "--",
+                     "--help", "words and spaces", "", "$(touch BAD)", "a;b",
                      "--", "--profile", "goat"]
     cmd += ["command codex --version", load % " --undo", "codex --version",
             load % " --private --profile trial opencode2", "opencode2 run test",
             "opencode --version", load % " --undo opencode2", "opencode2 --version",
-            load % " --preset review opencode2", "opencode2 --version"]
-    expected += ["host", "host", "opencode2", "--profile", "trial", "--private", "--",
-                 "run", "test", "host", "host", "opencode2", "--preset", "review", "--", "--version"]
+            load % " --preset review opencode2", "opencode2 --version",
+            load % " --no-workstation --no-shared --git codex", "codex resume --last",
+            load % " --no-nix --no-audio --no-provider-env --no-new claude", "claude --continue",
+            load % " --explain", "claude --no-shared"]
+    claude_flags = ["claude", "--workstation", "--shared", "--no-provider-env", "--no-nix", "--no-audio", "--"]
+    expected += ["host", "host", "opencode2", "--profile", "trial", "--workstation",
+                 "--no-shared", "--new", "--", "run", "test", "host", "host",
+                 "opencode2", "--preset", "review", "--", "--version",
+                 "codex", "--no-workstation", "--no-shared", "--git", "--", "resume", "--last",
+                 *claude_flags, "--continue", *claude_flags, "--no-shared"]
     # Source as a startup script. Some shells parse all of a -c command
     # before any aliases in that command have been defined.
     script = home / "startup"

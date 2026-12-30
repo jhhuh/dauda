@@ -68,6 +68,10 @@ func (p paths) projectState(o options) string {
 	return filepath.Join(root, mode)
 }
 
+func (o options) shareProviderEnv() bool {
+	return o.providerEnv == on || (o.providerEnv == unset && !o.private)
+}
+
 func (p paths) stateMounts(s *sandbox, o options) error {
 	home := p.home
 	root := p.projectState(o)
@@ -116,9 +120,14 @@ func (p paths) stateMounts(s *sandbox, o options) error {
 		if err := mount(".claude", dir); err != nil {
 			return err
 		}
-		// A host Claude session can atomically replace this file at any time.
-		// Pin a snapshot and let the guest replace its own regular file freely.
-		if !o.private {
+		// With an explicit config directory Claude stores .claude.json inside
+		// it. Keep private account/onboarding data across launches and avoid
+		// seeding a custom account with the default account's metadata.
+		if o.private || os.Getenv("CLAUDE_CONFIG_DIR") != "" {
+			s.env["CLAUDE_CONFIG_DIR"] = filepath.Join(home, ".claude")
+		} else {
+			// Host Claude can atomically replace this file at any time.
+			// Pin a snapshot and let the guest replace its own copy freely.
 			f, err := os.Open(filepath.Join(home, ".claude.json"))
 			if err == nil {
 				s.add("--perms", "0600", "--file", s.fd(f), filepath.Join(home, ".claude.json"))
@@ -150,7 +159,7 @@ func (p paths) stateMounts(s *sandbox, o options) error {
 			}
 		}
 	}
-	if !o.private {
+	if o.shareProviderEnv() {
 		for _, name := range agents[o.agent].env {
 			s.forward(name)
 		}
@@ -171,48 +180,68 @@ func socket(path string) bool {
 
 var localDisplay = regexp.MustCompile("^:([0-9]+)([.][0-9]+)?$")
 
-func (p paths) display(s *sandbox, o options) error {
-	found := false
+const nixSocket = "/nix/var/nix/daemon-socket/socket"
+
+// Use the same probes for optional workstation resources and explicit grants.
+func displaySockets() (wayland, x11 string) {
 	if disp := os.Getenv("WAYLAND_DISPLAY"); disp != "" {
 		src := disp
 		if !filepath.IsAbs(src) {
 			src = filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), disp)
 		}
 		if socket(src) {
-			s.add("--ro-bind", src, s.env["XDG_RUNTIME_DIR"]+"/wayland-0")
-			s.env["WAYLAND_DISPLAY"] = "wayland-0"
-			found = true
+			wayland = src
 		}
 	}
 	if match := localDisplay.FindStringSubmatch(os.Getenv("DISPLAY")); match != nil {
 		sock := "/tmp/.X11-unix/X" + match[1]
 		if socket(sock) {
-			s.add("--ro-bind", sock, sock)
-			s.forward("DISPLAY")
-			auth := os.Getenv("XAUTHORITY")
-			if auth == "" {
-				auth = filepath.Join(p.home, ".Xauthority")
-			}
-			if filepath.IsAbs(auth) {
-				s.add("--ro-bind-try", auth, "/run/dauda-xauthority")
-				s.env["XAUTHORITY"] = "/run/dauda-xauthority"
-			}
-			found = true
+			x11 = sock
 		}
 	}
-	if !found {
+	return wayland, x11
+}
+
+func audioSockets() []string {
+	var sockets []string
+	for _, suffix := range []string{"pipewire-0", "pulse/native"} {
+		if socket(filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), suffix)) {
+			sockets = append(sockets, suffix)
+		}
+	}
+	return sockets
+}
+
+func (p paths) display(s *sandbox) error {
+	wayland, x11 := displaySockets()
+	if wayland == "" && x11 == "" {
 		return errors.New("--display needs a local Wayland or X11 display socket")
+	}
+	if wayland != "" {
+		s.add("--ro-bind", wayland, s.env["XDG_RUNTIME_DIR"]+"/wayland-0")
+		s.env["WAYLAND_DISPLAY"] = "wayland-0"
+	}
+	if x11 != "" {
+		s.add("--ro-bind", x11, x11)
+		s.forward("DISPLAY")
+		auth := os.Getenv("XAUTHORITY")
+		if auth == "" {
+			auth = filepath.Join(p.home, ".Xauthority")
+		}
+		if filepath.IsAbs(auth) {
+			s.add("--ro-bind-try", auth, "/run/dauda-xauthority")
+			s.env["XAUTHORITY"] = "/run/dauda-xauthority"
+		}
 	}
 	return nil
 }
 
 func (p paths) grants(s *sandbox, o options) error {
 	if o.nix {
-		const sock = "/nix/var/nix/daemon-socket/socket"
-		if !socket(sock) {
+		if !socket(nixSocket) {
 			return errors.New("Nix daemon socket is unavailable")
 		}
-		s.add("--bind", sock, sock)
+		s.add("--bind", nixSocket, nixSocket)
 		s.env["NIX_REMOTE"] = "daemon"
 		s.env["NIX_CONFIG"] = "experimental-features = nix-command flakes"
 	}
@@ -243,20 +272,17 @@ func (p paths) grants(s *sandbox, o options) error {
 		s.add("--dev-bind", "/dev/dri", "/dev/dri", "--ro-bind-try", "/run/opengl-driver", "/run/opengl-driver")
 	}
 	if o.audio {
-		found := false
-		for _, suffix := range []string{"pipewire-0", "pulse/native"} {
-			path := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), suffix)
-			if socket(path) {
-				s.add("--ro-bind", path, filepath.Join(s.env["XDG_RUNTIME_DIR"], suffix))
-				found = true
-			}
-		}
-		if !found {
+		sockets := audioSockets()
+		if len(sockets) == 0 {
 			return errors.New("--audio needs PipeWire or PulseAudio in XDG_RUNTIME_DIR")
+		}
+		for _, suffix := range sockets {
+			path := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), suffix)
+			s.add("--ro-bind", path, filepath.Join(s.env["XDG_RUNTIME_DIR"], suffix))
 		}
 	}
 	if o.display {
-		if err := p.display(s, o); err != nil {
+		if err := p.display(s); err != nil {
 			return err
 		}
 	}
